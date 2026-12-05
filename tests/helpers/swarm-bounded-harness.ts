@@ -1,3 +1,4 @@
+import { singleTextOutput } from "../../runtime/hook-escape.js";
 import http from 'node:http';
 import assert from 'node:assert/strict';
 import { Database } from 'bun:sqlite';
@@ -12,6 +13,8 @@ import path from 'node:path';
 const { runSetup } = await import(new URL('../../dist/commands/setup.js', import.meta.url).href) as typeof import('../../runtime/commands/setup.js');
 const { runSwarm } = await import(new URL('../../dist/commands/swarm.js', import.meta.url).href) as typeof import('../../runtime/commands/swarm.js');
 const { NATIVE_V2_CERTIFIED } = await import(new URL('../../dist/kimi-engine.js', import.meta.url).href) as typeof import('../../runtime/kimi-engine.js');
+
+const { registerSmokeCandidateReleaseForTests } = await import(new URL('../../dist/kimi-releases.js', import.meta.url).href) as typeof import('../../runtime/kimi-releases.js');
 
 export const BIN = process.env.KIMI_PLUGIN_CC_KIMI_BIN ?? '';
 export const EXPECTED_VERSION = process.env.KIMI_PLUGIN_CC_BOUNDED_SMOKE_VERSION ?? '2.6.2';
@@ -104,7 +107,7 @@ export async function runLane(options:Options) {
  const address=server.address() as any;
  const env:NodeJS.ProcessEnv={HOME:root,TMPDIR:process.env.TMPDIR,KIMI_CODE_HOME:home,KIMI_PLUGIN_CC_DATA:data,KIMI_PLUGIN_CC_KIMI_BIN:BIN,KIMI_PLUGIN_CC_NODE_BIN:execFileSync('which',['node'],{encoding:'utf8'}).trim(),KIMI_CODE_NO_AUTO_UPDATE:'1',KIMI_MODEL_API_KEY:'scripted-test-only',KIMI_CODE_API_KEY:'scripted-test-only',KIMI_MODEL_NAME:'swarm-retry-control',KIMI_MODEL_PROVIDER_TYPE:'kimi',KIMI_MODEL_BASE_URL:`http://127.0.0.1:${address.port}/v1`,KIMI_MODEL_CAPABILITIES:'tool_use',KIMI_CODE_INFINITE_RETRY:options.retry?'1':'0',KIMI_LOOP_MAX_ATTEMPTS_PER_STEP:'1',...gitEnv,...options.env};
  const context={cwd:workspace,env,stdout:process.stdout,stderr:process.stderr};
- if(process.env.KIMI_PLUGIN_CC_SMOKE_V2_CANDIDATE===EXPECTED_VERSION){const matrix=NATIVE_V2_CERTIFIED as Map<any,readonly string[]>;for(const op of ['swarm','swarm-write'])matrix.set(op,[...new Set([...(matrix.get(op)??[]),EXPECTED_VERSION])]);}
+ if(process.env.KIMI_PLUGIN_CC_SMOKE_V2_CANDIDATE===EXPECTED_VERSION){registerSmokeCandidateReleaseForTests(EXPECTED_VERSION);const matrix=NATIVE_V2_CERTIFIED as Map<any,readonly string[]>;for(const op of ['swarm','swarm-write'])matrix.set(op,[...new Set([...(matrix.get(op)??[]),EXPECTED_VERSION])]);}
  let report='';let error:any;let setup:any;let settledAt:number|undefined;let settledMonoMs:number|undefined;let afterSettleReport:unknown;
  const snapshots:any[]=[];let polling=false;const observedProcesses=new Map<string,ProcessIdentity>();
  const poll=setInterval(()=>{if(polling)return;polling=true;void journalEvidence(home).then(j=>{snapshots.push({time:Date.now(),workers:j.workers.length,active:j.remaining.length,peak:j.peakActiveTurns});}).then(async()=>{const db=await collectDatabase(data);for(const job of db.jobs){if(typeof job.kimi_pid==='number'){const probe=await probeProcessIdentity(job.kimi_pid);if(probe.identity)observedProcesses.set(`${probe.identity.pid}:${probe.identity.startToken}`,probe.identity);}}}).finally(()=>polling=false);},250);
@@ -141,7 +144,9 @@ export async function readJournals(home:string):Promise<Array<{agent:string;file
 }
 export function pairedCalls(journals:Array<{agent:string;events:any[]}>,name?:string):Array<{agent:string;call:any;result:any}> {
  const pairs=[];
- for(const journal of journals){const tools=journal.events.map(e=>e.type==='context.append_loop_event'?e.event:e);for(const call of tools){if(call?.type!=='tool.call'||name&&call.name!==name)continue;const results=tools.filter(e=>e?.type==='tool.result'&&e.toolCallId===call.toolCallId&&e.parentUuid===call.uuid);assert.equal(results.length,1,`result must match ${journal.agent}/${call.toolCallId}/${call.uuid}`);pairs.push({agent:journal.agent,call,result:results[0]});}}
+ for(const journal of journals){const tools=journal.events.map(e=>e.type==='context.append_loop_event'?e.event:e);for(const call of tools){if(call?.type!=='tool.call'||name&&call.name!==name)continue;const results=tools.filter(e=>e?.type==='tool.result'&&e.toolCallId===call.toolCallId&&e.parentUuid===call.uuid);assert.equal(results.length,1,`result must match ${journal.agent}/${call.toolCallId}/${call.uuid}`);const result=results[0];
+  const output=singleTextOutput(result.result?.output);
+  pairs.push({agent:journal.agent,call,result:output===undefined?result:{...result,result:{...result.result,output}}});}}
  return pairs;
 }
 export type RunResult = Awaited<ReturnType<typeof runLane>>;

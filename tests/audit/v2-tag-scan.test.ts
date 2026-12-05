@@ -29,6 +29,7 @@ import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "n
 import path from "node:path";
 import { describe, expect, test } from "bun:test";
 
+import stock29Pins from "./pins-2.9.0.json" with { type: "json" };
 import { KIMI_V2_RELEASES, kimiVersionsWith } from "../../runtime/kimi-releases.js";
 import { PLAN_PAIR_BOOKKEEPING } from "../../runtime/native-v2-preflight.js";
 
@@ -223,6 +224,7 @@ const HASHES_2_8_0: Record<string, string> = {
 };
 
 const PINNED_HASHES: Record<string, Record<string, string>> = {
+  "2.9.0": stock29Pins,
   "2.8.0": HASHES_2_8_0,
   "2.8.1": {
     ...HASHES_2_8_0,
@@ -295,6 +297,12 @@ function upstreamAtLeast(major: number, minor: number): boolean {
   return versionAtLeast(upstreamVersion(), major, minor);
 }
 
+const isStock29 = SOURCE !== undefined && existsSync(SOURCE) && upstreamVersion() === "2.9.0";
+const lifecyclePath = (version: string) => version === "2.9.0"
+  ? `${CORE}/project/sessionLifecycle/sessionLifecycleService.ts`
+  : `${CORE}/workspace/sessionLifecycle/sessionLifecycleService.ts`;
+const trustModule = isStock29 ? "project/projectTrust" : "workspace/workspaceTrust";
+
 suite("native-v2 tag scan (>= 2.8.0 floor): the no-plan construction holds at this source tree", () => {
   test("the tag meets the >= 2.8.0 floor, is pinned, and its load-bearing files are byte-identical", () => {
     const version = upstreamVersion();
@@ -305,6 +313,20 @@ suite("native-v2 tag scan (>= 2.8.0 floor): the no-plan construction holds at th
       const actual = createHash("sha256").update(readFileSync(abs(rel))).digest("hex");
       expect(actual, `${rel} changed since the audited ${version} bytes`).toBe(expected);
     }
+  });
+
+  if (isStock29) test("stock ACP creates a local session without a prompt and local resume follows the verified root", () => {
+    const server = read(`${ACP}/server.ts`);
+    const create = server.slice(server.indexOf("async newSession("), server.indexOf("async unstable_forkSession("));
+    expect(create).toContain("workDir: params.cwd");
+    expect(create).toContain("environmentId: 'local'");
+    expect(create).toContain("this.activateSession(meta.id)");
+    expect(create).not.toContain(".prompt(");
+    expect(server).toContain("await this.klient.session(params.sessionId).close()");
+    expect(read(`${CORE}/features/swarm/agent/swarm.ts`)).toContain("SWARM_MODE_ENV = 'KIMI_CODE_SWARM'");
+    expect(read(`${CORE}/session/workspaceContext/workspaceRoots.ts`)).toContain("session.environmentCwd ?? projectRoot ?? session.cwd");
+    expect(read(lifecyclePath("2.9.0"))).toContain("const primary = this.projectContext.meta.root");
+    expect(read(`${CORE}/app/project/fileProjectPersistence.ts`)).toContain("root: normalizeDir(entry.root)");
   });
 
   test("nothing calls the emitter's final allow; plan-file allow sits behind skipPermitting", () => {
@@ -326,7 +348,7 @@ suite("native-v2 tag scan (>= 2.8.0 floor): the no-plan construction holds at th
       read(rel).includes(".enter("),
     );
     expect(enterCallers).toEqual([
-      `${CORE}/workspace/sessionLifecycle/sessionLifecycleService.ts`,
+      lifecyclePath(upstreamVersion()),
       `${KAP}/routes/sessionAgentConfig.ts`,
     ]);
     expect(filesContaining([CORE], "EnterPlanMode")).toEqual([]);
@@ -361,19 +383,19 @@ suite("native-v2 tag scan (>= 2.8.0 floor): the no-plan construction holds at th
     expect(read(`${CORE}/app/sessionManager/sessionManagerService.ts`)).toContain(
       "options.environmentId === LOCAL_ENVIRONMENT_ID",
     );
-    expect(read(`${CORE}/workspace/sessionLifecycle/sessionLifecycleService.ts`)).toContain(
+    expect(read(lifecyclePath(upstreamVersion()))).toContain(
       "environment.environmentId === LOCAL_ENVIRONMENT_ID",
     );
     expect(read(`${CORE}/agent/environmentBinding/environmentBindingOps.ts`)).toContain(
       "static override readonly type = 'environment.set_binding'",
     );
-    const trust = read(`${CORE}/workspace/workspaceTrust/configSection.ts`);
+    const trust = read(`${CORE}/${trustModule}/configSection.ts`);
     expect(trust).toContain("requireTrust: z.boolean().optional()");
     expect(trust).toContain("requireTrust: true");
-    expect(read(`${CORE}/workspace/workspaceTrust/workspaceTrustStore.ts`)).toContain(
+    expect(read(`${CORE}/${trustModule}/${isStock29 ? "projectTrustStore" : "workspaceTrustStore"}.ts`)).toContain(
       "if (!this.trustGateEnabled()) return true",
     );
-    expect(read(`${CORE}/workspace/workspaceMcpConfig/workspaceMcpConfigService.ts`)).toContain(
+    expect(read(isStock29 ? `${CORE}/project/projectMcpConfig/projectMcpConfigService.ts` : `${CORE}/workspace/workspaceMcpConfig/workspaceMcpConfigService.ts`)).toContain(
       "includeProject: trusted",
     );
   });
@@ -458,7 +480,7 @@ suite("native-v2 tag scan (>= 2.8.0 floor): the no-plan construction holds at th
     expect(toml).toContain("return str.replaceAll(/_([a-z])/g, (_, ch: string) => ch.toUpperCase());");
     expect(toml).toContain("const domain = snakeToCamel(key);");
     const flag = read(`${CORE}/app/flag/flag.ts`);
-    expect(flag).toContain("isPlainObject(rawSnake) ? cloneRecord(rawSnake) : rawSnake");
+    expect(flag).toContain(isStock29 ? "out[profile] = isPlainObject(rawBucket) ? cloneRecord(rawBucket) : rawBucket" : "isPlainObject(rawSnake) ? cloneRecord(rawSnake) : rawSnake");
     expect(flag).toContain("fromToml: experimentalFromToml");
     expect(existsSync(abs(`${CORE}/session/subagent/flag.ts`))).toBe(false);
     expect(filesContaining([CORE, CORE_RUNTIME, CLI, KAP, SDK, KLIENT, ACP], /subagent_fork|SUBAGENT_FORK/)).toEqual([]);
@@ -486,8 +508,8 @@ suite("native-v2 tag scan (>= 2.8.0 floor): the no-plan construction holds at th
     expect(runner).toContain("nonInteractive: true");
     expect(runner).not.toMatch(/promptPrediction|predictNextPrompt/);
     const prediction = read(`${CORE}/features/promptPrediction/promptPredictionService.ts`);
-    expect(prediction).toContain("type: 'operation'");
-    expect(prediction).toContain("requestKind: 'prompt_prediction'");
+    expect(prediction).toContain(isStock29 ? "scope.loop.requester.with({" : "type: 'operation'");
+    expect(prediction).toContain(isStock29 ? "attributes: { kind: 'prediction'" : "requestKind: 'prompt_prediction'");
     expect(prediction).toContain("if (plan !== null || !this.stillCurrent(active, scope, contextSnapshot))");
     const goal = read(`${CLI}/cli/goal-prompt.ts`);
     expect(goal).toContain("complete: 0");
@@ -516,7 +538,7 @@ suite("native-v2 tag scan (>= 2.8.0 floor): the no-plan construction holds at th
       `${CORE}/agent/toolExecutor/toolExecutor.ts`,
       `${CORE}/agent/toolExecutor/toolExecutorService.ts`,
       `${CORE}/features/btw/btwService.ts`,
-      `${CORE}/features/externalHooks/agent/agentExternalHooksService.ts`,
+      ...(isStock29 ? [] : [`${CORE}/features/externalHooks/agent/agentExternalHooksService.ts`]),
       `${CORE}/features/goal/goalService.ts`,
       `${CORE}/features/tower/towerService.ts`,
     ]);
@@ -599,21 +621,28 @@ suite("native-v2 tag scan (>= 2.8.0 floor): the no-plan construction holds at th
     );
   });
 
-  test("managed PreToolUse sits on the legacy emitter and the plan guard on registerHook", () => {
+  test("managed PreToolUse runs before the plan guard on the exact tag", () => {
     const moved = "If either registration moves, hook-before-plan ordering becomes construction-order dependent; re-audit it.";
     const external = read(`${CORE}/features/externalHooks/agent/agentExternalHooksService.ts`);
     const tools = external.slice(external.indexOf("  private registerToolHooks(toolExecutor: IAgentToolExecutorService): void {"));
     const body = tools.slice(0, tools.indexOf("\n  }\n"));
     const legacy = body.indexOf("this._register(registerLegacyStarting(toolExecutor, async (event) => {");
     const registered = body.indexOf("this._register(toolExecutor.registerHook({");
-    expect(legacy, moved).toBeGreaterThan(-1);
-    expect(registered, moved).toBeGreaterThan(legacy);
-    const legacyBlock = body.slice(legacy, registered);
-    expect(legacyBlock, moved).toContain("const reason = await this.runPreToolUse(event);");
-    expect(legacyBlock, moved).toContain("if (reason !== undefined) event.veto(denyToolExecution(reason));");
-    const registeredBlock = body.slice(registered);
-    expect(registeredBlock, moved).not.toContain("runPreToolUse");
-    expect(registeredBlock, moved).not.toMatch(/\bstarting\s*:/);
+    if (isStock29) {
+      expect(body).toContain("validating: (context) => this.runPreToolUse(context)");
+      const executor = read(`${CORE_RUNTIME}/tool/tool-executor.ts`);
+      orderedIndexes(executor, ["this.decide('validate'", "await this.prepare(tool)", "this.decide('starting'", "this.decide('permitting'", "await tool.execute(toolContext)"], "stock validation and execution order");
+      orderedIndexes(external, ["await this.runner.trigger('PreToolUse'", "blockDecision('PreToolUse', results)", "if (block !== undefined)", "updatedInputDecision(results)", "return { args: mutation.value }"], "hook denial before optional argument replacement");
+    } else {
+      expect(legacy, moved).toBeGreaterThan(-1);
+      expect(registered, moved).toBeGreaterThan(legacy);
+      const legacyBlock = body.slice(legacy, registered);
+      expect(legacyBlock, moved).toContain("const reason = await this.runPreToolUse(event);");
+      expect(legacyBlock, moved).toContain("if (reason !== undefined) event.veto(denyToolExecution(reason));");
+      const registeredBlock = body.slice(registered);
+      expect(registeredBlock, moved).not.toContain("runPreToolUse");
+      expect(registeredBlock, moved).not.toMatch(/\bstarting\s*:/);
+    }
     expect(external.split("this.runPreToolUse(").length - 1, moved).toBe(1);
 
     const plan = read(`${CORE}/features/plan/planService.ts`);
@@ -849,7 +878,7 @@ suite("native-v2 tag scan (>= 2.8.0 floor): the no-plan construction holds at th
     expect(read(`${CORE}/app/bootstrap/bootstrapService.ts`)).toContain(
       "this.sessionsDir = join(options.homeDir, 'sessions');",
     );
-    expect(read(`${CORE}/workspace/sessionLifecycle/sessionLifecycleService.ts`)).toContain(
+    expect(read(lifecyclePath(upstreamVersion()))).toContain(
       "return `session_${randomUUID()}`;",
     );
     const wireScan = read(`${CORE}/app/sessionExport/wire-scan.ts`);
@@ -1010,8 +1039,8 @@ boundedSwarmSuite("exact bounded-swarm source premises (>= 2.8.0)", () => {
     const runner = read(`${CORE}/session/subagent/runAgentTurn.ts`);
     const completion = section(runner, "async function awaitRunCompletion(", "async function awaitQuiescent(");
     expect(completion).toContain("loop.cancel(undefined, reason);");
-    expect(completion).toContain("abortCleanup ??= stopChildTasks(target, loop, reason);");
-    expect(completion).toContain("lastResult = await awaitQuiescent(target, loop);");
+    expect(completion).toContain(isStock29 ? "abortCleanup ??= stopChildTasks(tasks, loop, reason);" : "abortCleanup ??= stopChildTasks(target, loop, reason);");
+    expect(completion).toContain(isStock29 ? "lastResult = await awaitQuiescent(tasks, loop);" : "lastResult = await awaitQuiescent(target, loop);");
     const stop = section(runner, "async function stopChildTasks(", "function classifyTurnResult(");
     expect(stop).toContain("loop.suppressTaskNotifications(active.map((task) => task.taskId));");
     expect(stop).toContain("await Promise.all(active.map((task) => tasks.stop(task.taskId, message)));");
@@ -1088,13 +1117,13 @@ boundedSwarmSuite("exact bounded-swarm source premises (>= 2.8.0)", () => {
     expect(policy).toContain("const stored = await this.store.get<SessionToolPolicyState>(this.scope, STATE_KEY);");
     expect(policy).toContain("this.state = { disabledTools: [...new Set(stored.disabledTools)] };");
     expect(policy).toContain("LifecycleScope.Session,\n  ISessionToolPolicy,");
-    const lifecycle = read(`${CORE}/workspace/sessionLifecycle/sessionLifecycleService.ts`);
+    const lifecycle = read(lifecyclePath(upstreamVersion()));
     expect(lifecycle).toContain("await handle.accessor.get(ISessionToolPolicy).ready;");
     const agentPolicy = read(`${CORE}/agent/toolPolicy/toolPolicyService.ts`);
     expect(section(agentPolicy, "isToolActiveForProfile(", "async setSessionDisabledTools(")).toContain("sessionDisabledTools: this.sessionToolPolicy.disabledTools()");
     expect(read(`${CORE}/agent/toolPolicy/evaluate.ts`)).toContain("isToolActive({ disallowedTools: layers.sessionDisabledTools }, name, source)");
     expect(read(`${CORE}/session/sessionContext/sessionContext.ts`)).toContain("`${sessionScope}/${subKey}`");
-    expect(read(`${CORE}/workspace/sessionLifecycle/internal/addressing.ts`)).toContain("return join(homeDir, sessionScopeOf(handlerScope, sessionId));");
+    expect(read(`${CORE}/${isStock29 ? "project" : "workspace"}/sessionLifecycle/internal/addressing.ts`)).toContain("return join(homeDir, sessionScopeOf(handlerScope, sessionId));");
     const store = read(`${CORE}/persistence/backends/node-fs/atomicDocumentStore.ts`);
     expect(store).toContain("JSON.parse(textDecoder.decode(bytes))");
     expect(store).toContain("await this.storage.write(scope, key, this.codec.encode(value), { atomic: true });");
@@ -1149,7 +1178,7 @@ boundedSwarmSuite("exact bounded-swarm source premises (>= 2.8.0)", () => {
   });
 
   test("structured errors retain swarm rate-limit classification", () => {
-    const errors = read(`${CORE}/llm-adapter/contract/errors.ts`);
+    const errors = read(`${CORE}/${isStock29 ? "provider-catalog" : "llm-adapter/contract"}/errors.ts`);
     expect(errors).toContain("if (error instanceof APIProviderQuotaExhaustedError) return false;");
     expect(errors).toContain("if (error instanceof APIProviderRateLimitError) return true;");
     expect(errors).toContain("if (statusCode !== undefined) return statusCode === 429;");
@@ -1163,7 +1192,7 @@ boundedSwarmSuite("exact bounded-swarm source premises (>= 2.8.0)", () => {
     expect(response).toContain("case 'rate_limit':");
     expect(response).toContain("return 'APIProviderRateLimitError';");
     const batch = read(`${CORE}/features/swarm/session/agentRunBatch.ts`);
-    expect(batch).toContain("import { isProviderRateLimitError } from '#/llm-adapter/contract/errors';");
+    expect(batch).toContain(`import { isProviderRateLimitError } from '#/${isStock29 ? "provider-catalog" : "llm-adapter/contract"}/errors';`);
     expect(batch).toContain("if (isProviderRateLimitError(error)) {");
   });
 
@@ -1242,6 +1271,7 @@ function sliceBetween(source: string, start: string, end: string): string {
 
 // SHA-256 of each audited `taskWaitTool.ts` for certified rows (>= 2.8.0 floor).
 const WAIT_FOR_TOOL_SOURCES: Readonly<Record<string, readonly string[]>> = {
+  "fe8f52c55eb080e9e9b4cef218c527c4199da58d099148b9daba1832db0e3cca": ["2.9.0"],
   "2b6c62a2fc611c6bf27f998d76d3de98f072dde83e91e1fb4ea09fd9aa42dc35": ["2.8.0", "2.8.1"],
 };
 
@@ -1263,13 +1293,15 @@ releaseRowSuite("per-release premises of the scope, flag and print relaxations (
       const service = gitShow(v, `${CORE}/app/flag/flagService.ts`);
       expect(service).toContain("export const MASTER_ENV = 'KIMI_CODE_EXPERIMENTAL_FLAG';");
       const explain = service.slice(service.indexOf("explain(id: FlagId)"));
-      orderedIndexes(explain, [
+      orderedIndexes(explain, v === "2.9.0" ? [
+        "const envOverride = parseBooleanEnv(this.bootstrap.getEnv(def.env));", "if (envOverride !== undefined)", "enabled: envOverride", "if (stage === 'ga')", "enabled: configValue",
+      ] : [
         "const override = parseBooleanEnv(this.bootstrap.getEnv(def.env));",
         "if (override !== undefined) return this.state(def, override, 'env', configValue);",
         "if (configValue !== undefined) return this.state(def, configValue, 'config', configValue);",
         "if (parseBooleanEnv(this.bootstrap.getEnv(MASTER_ENV)) === true) {",
       ], `${v} flagService.explain`);
-      expect(service).toContain("return this.explain(id)?.enabled ?? false;");
+      expect(service).toContain(v === "2.9.0" ? "return this.evaluate(def, def.stages[this.surface] ?? 'experimental').enabled;" : "return this.explain(id)?.enabled ?? false;");
 
       const env = gitShow(v, `${CORE}/_base/utils/env.ts`);
       const falseSet = /const FALSE_BOOLEAN_ENV_VALUES = new Set\(\[([^\]]*)\]\);/.exec(env)?.[1];
@@ -1285,7 +1317,7 @@ releaseRowSuite("per-release premises of the scope, flag and print relaxations (
       ], `${v} parseBooleanEnv`);
 
       const tower = gitShow(v, `${CORE}/features/tower/flag.ts`);
-      expect(tower).toContain("export const TOWER_FLAG_ENV = 'KIMI_CODE_EXPERIMENTAL_TOWER';");
+      expect(v === "2.9.0" ? gitShow(v, `${CORE}/features/tower/tower.ts`) : tower).toContain("export const TOWER_FLAG_ENV = 'KIMI_CODE_EXPERIMENTAL_TOWER';");
       expect(tower).toContain("env: TOWER_FLAG_ENV,");
 
       const listed = execFileSync("git", ["-C", SOURCE!, "ls-tree", "--name-only", releaseTag(v), "--", `${CORE}/session/subagent/flag.ts`], {
@@ -1367,7 +1399,7 @@ releaseRowSuite("per-release premises of the scope, flag and print relaxations (
       ], `${v} run-v2-print`);
 
       const section = `${CORE}/features/plan/configSection.ts`;
-      const lifecycle = `${CORE}/workspace/sessionLifecycle/sessionLifecycleService.ts`;
+      const lifecycle = lifecyclePath(v);
       expect(gitFilesContaining(v, "DEFAULT_PLAN_MODE_SECTION")).toEqual([section, lifecycle]);
       const registration = gitShow(v, section);
       expect(registration.split("DEFAULT_PLAN_MODE_SECTION").length - 1).toBe(2);

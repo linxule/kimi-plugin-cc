@@ -298,12 +298,23 @@ var BASELINE = Object.freeze([
   "bounded-swarm",
   "web-json-ready"
 ]);
+var STOCK_29 = Object.freeze([
+  "hook-schema",
+  "acp-preparation",
+  "strict-local-context",
+  "text-block-result",
+  "print-cancels-plan",
+  "local-environment",
+  "bounded-swarm"
+]);
 var KIMI_V2_RELEASES = Object.freeze([
   { version: "2.8.0", commit: "46d9085f", scope: "all", capabilities: BASELINE },
-  { version: "2.8.1", commit: "62402f17", scope: "all", capabilities: BASELINE }
+  { version: "2.8.1", commit: "62402f17", scope: "all", capabilities: BASELINE },
+  { version: "2.9.0", commit: "914549ff", scope: "all", capabilities: STOCK_29 }
 ]);
 var BORROWABLE_CAPABILITIES = new Set([
-  "local-environment"
+  "local-environment",
+  "strict-local-context"
 ]);
 
 // runtime/swarm-policy.ts

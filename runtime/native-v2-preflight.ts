@@ -33,10 +33,13 @@ import { constants as fsConstants } from "node:fs";
 import { lstat, open, readdir } from "node:fs/promises";
 import path from "node:path";
 
+import { readSmallFileSafe } from "./bounded-file.js";
+export { readSmallFileSafe, type SmallFileRead } from "./bounded-file.js";
+import { assertHookInputIntegrity } from "./hook-input-integrity.js";
 import { RuntimeError } from "./errors.js";
 import { kimiCodeConfigPath } from "./kimi-home.js";
 import { kimiJournalRecords, UNPARSEABLE_JOURNAL_LINE } from "./kimi-journal.js";
-import { kimiCertifiedReleaseHas, type KimiReleaseCapability } from "./kimi-releases.js";
+import { kimiCertifiedReleaseHas, kimiReleaseHas, type KimiReleaseCapability } from "./kimi-releases.js";
 import { tomlErrorLocation } from "./util.js";
 import { parse as parseToml } from "./vendor/smol-toml/parse.js";
 
@@ -55,49 +58,6 @@ function isTruthySelectorValue(value: unknown): boolean {
   if (value === true) return true;
   if (typeof value === "string") return TRUTHY_STRINGS.has(value.trim().toLowerCase());
   return false;
-}
-
-export type SmallFileRead =
-  | { readonly kind: "absent" }
-  | { readonly kind: "ok"; readonly contents: string }
-  | { readonly kind: "unreadable"; readonly reason: string };
-
-/**
- * Read a small file with the same no-follow, size-capped posture as the
- * config lock reader in runtime/hooks/config-safety.ts. Never partial-reads:
- * an oversized file refuses rather than being silently truncated.
- */
-export async function readSmallFileSafe(filePath: string, maxBytes: number): Promise<SmallFileRead> {
-  let handle;
-  try {
-    handle = await open(
-      filePath,
-      fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0),
-    );
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === "ENOENT") return { kind: "absent" };
-    if (code === "ELOOP") return { kind: "unreadable", reason: "path is a symbolic link" };
-    return { kind: "unreadable", reason: (error as Error).message };
-  }
-  try {
-    const stats = await handle.stat({ bigint: true });
-    if (!stats.isFile()) return { kind: "unreadable", reason: "not a regular file" };
-    if (stats.size > BigInt(maxBytes)) {
-      return { kind: "unreadable", reason: `exceeds ${maxBytes} byte cap` };
-    }
-    const size = Number(stats.size);
-    const buffer = Buffer.alloc(size);
-    let offset = 0;
-    while (offset < size) {
-      const { bytesRead } = await handle.read(buffer, offset, size - offset, offset);
-      if (bytesRead === 0) break;
-      offset += bytesRead;
-    }
-    return { kind: "ok", contents: buffer.subarray(0, offset).toString("utf8") };
-  } finally {
-    await handle.close().catch(() => undefined);
-  }
 }
 
 type ParsedConfig =
@@ -529,9 +489,10 @@ export type SessionJournalPlanScan =
 async function inspectSessionMetadataEnvironment(
   statePath: string,
   expectedExecutionRoot: string | undefined,
+  registry?: { home: string; workspace: string },
 ): Promise<SessionJournalPlanScan | null> {
   const read = await readSmallFileSafe(statePath, CONFIG_MAX_BYTES);
-  if (read.kind === "absent") return null;
+  if (read.kind === "absent") return registry ? { kind: "unavailable", reason: "missing exact session metadata" } : null;
   if (read.kind === "unreadable") {
     return { kind: "unavailable", reason: `${statePath}: ${read.reason}` };
   }
@@ -545,6 +506,33 @@ async function inspectSessionMetadataEnvironment(
     return { kind: "unavailable", reason: `${statePath}: invalid session metadata` };
   }
   const record = metadata as Record<string, unknown>;
+  if (registry) {
+    if (!expectedExecutionRoot || record.id !== path.basename(path.dirname(statePath)) || record.cwd !== expectedExecutionRoot) {
+      return { kind: "environment", journal: statePath, recordType: "session.metadata.executionRoot" };
+    }
+    // A local, unpinned 2.9 session follows its project's *current* primary root.
+    if (record.environmentCwd === undefined) {
+      let file = path.join(registry.home, "projects.json");
+      let source = await readSmallFileSafe(file, CONFIG_MAX_BYTES);
+      const legacy = source.kind === "absent";
+      if (legacy) {
+        // On first use of 2.9 the CLI migrates this catalog, preserving each valid root.
+        file = path.join(registry.home, "workspaces.json");
+        source = await readSmallFileSafe(file, CONFIG_MAX_BYTES);
+      }
+      if (source.kind !== "ok") return { kind: "unavailable", reason: "cannot verify the saved project's primary root" };
+      try {
+        const index = JSON.parse(source.contents);
+        const entry = legacy ? index?.workspaces?.[registry.workspace] : index?.projects?.[registry.workspace];
+        const recognized = legacy
+          ? [entry?.name, entry?.created_at, entry?.last_opened_at].every(value => typeof value === "string")
+          : index?.schema_version === 1 || index?.schema_version === 2;
+        if (!recognized || entry?.root !== expectedExecutionRoot) {
+          return { kind: "environment", journal: file, recordType: "project.primaryRoot" };
+        }
+      } catch { return { kind: "unavailable", reason: "malformed project root registry" }; }
+    }
+  }
   const environmentId = record["environmentId"];
   if (environmentId !== undefined && environmentId !== "local") {
     return { kind: "environment", journal: statePath, recordType: "session.metadata.environmentId" };
@@ -575,7 +563,7 @@ export async function scanSessionJournalsForPlan(
   kimiHome: string,
   sessionId: string,
   expectedExecutionRoot?: string,
-  options: { readonly tolerateCancelledDefaultEnter?: boolean } = {},
+  options: { readonly tolerateCancelledDefaultEnter?: boolean; readonly requireExactMetadata?: boolean } = {},
 ): Promise<SessionJournalPlanScan> {
   const sessionsDir = path.join(kimiHome, "sessions");
   const workspaceEntries = await boundedReaddir(sessionsDir, DIR_ENUM_CAP);
@@ -590,6 +578,7 @@ export async function scanSessionJournalsForPlan(
   }
 
   const journalPaths: { readonly path: string; readonly main: boolean }[] = [];
+  let foundSession = false;
   for (const workspaceEntry of workspaceEntries.entries) {
     // A symlinked entry in the session tree is refused, not skipped: a
     // symlinked agent (or workspace) directory has isDirectory() === false, so
@@ -603,13 +592,24 @@ export async function scanSessionJournalsForPlan(
     }
     if (!workspaceEntry.isDirectory()) continue;
     const sessionDir = path.join(sessionsDir, workspaceEntry.name, sessionId);
+    const agentsDir = path.join(sessionDir, "agents");
+    if (options.requireExactMetadata) {
+      try {
+        const sessionEntry = await lstat(sessionDir);
+        if (!sessionEntry.isDirectory() || foundSession) return { kind: "unavailable", reason: "invalid or ambiguous session directory" };
+        foundSession = true;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+        return { kind: "unavailable", reason: "cannot inspect session directory" };
+      }
+      if (!await directoryIdentity(agentsDir)) return { kind: "unavailable", reason: "invalid or missing agents directory" };
+    }
+    const agentEntries = await boundedReaddir(agentsDir, DIR_ENUM_CAP);
     const metadataFinding = await inspectSessionMetadataEnvironment(
-      path.join(sessionDir, "state.json"),
-      expectedExecutionRoot,
+      path.join(sessionDir, "state.json"), expectedExecutionRoot,
+      options.requireExactMetadata ? { home: kimiHome, workspace: workspaceEntry.name } : undefined,
     );
     if (metadataFinding !== null) return metadataFinding;
-    const agentsDir = path.join(sessionDir, "agents");
-    const agentEntries = await boundedReaddir(agentsDir, DIR_ENUM_CAP);
     if (agentEntries.kind === "absent") continue;
     if (agentEntries.kind === "cap-exceeded") {
       return { kind: "unavailable", reason: `too many agent entries under ${agentsDir} to scan safely` };
@@ -621,6 +621,7 @@ export async function scanSessionJournalsForPlan(
     // a directory stored as `Main` answers to it, so the main journal is
     // identified by what that lookup reaches, not by the stored name.
     const mainIdentity = await directoryIdentity(path.join(agentsDir, "main"));
+    if (options.requireExactMetadata && mainIdentity === undefined) return { kind: "unavailable", reason: "missing main agent" };
     for (const agentEntry of agentEntries.entries) {
       if (agentEntry.isSymbolicLink()) {
         return {
@@ -729,6 +730,10 @@ export async function assertNativeV2Preflight(
   const warnings: string[] = [];
   const stage = options.stage ?? "native-v2.preflight";
   const configPath = kimiCodeConfigPath(options.kimiHome);
+  const strictLocalContext = kimiReleaseHas(options.release?.kimiVersion, "strict-local-context");
+  if (strictLocalContext) await assertHookInputIntegrity(options.kimiHome, options.env, {
+    requireSafeDefaults: !certifiedPrintLaunchHas(options, "local-environment"),
+  });
 
   // On a print-cancels-plan row the setting is read only inside
   // sessionLifecycleService.create(): a fresh print cancels that enter before
@@ -806,7 +811,7 @@ export async function assertNativeV2Preflight(
       options.kimiHome,
       options.resumeSessionId,
       options.expectedExecutionRoot,
-      { tolerateCancelledDefaultEnter: certifiedPrintLaunchHas(options, "print-cancels-plan") },
+      { tolerateCancelledDefaultEnter: certifiedPrintLaunchHas(options, "print-cancels-plan"), requireExactMetadata: strictLocalContext },
     );
     if (journalScan.kind === "environment") {
       throw new RuntimeError(

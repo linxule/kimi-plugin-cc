@@ -1007,6 +1007,8 @@ describe("G2: print cancels a create-time default_plan_mode enter", () => {
       await expect(assertNativeV2Preflight({
         kimiHome: home, env: NO_ENV, resumeSessionId: "session-1", expectedExecutionRoot: home, release: certified("ask"),
       })).resolves.toEqual({ warnings: [] });
+      await writeFile(path.join(home, "sessions/ws1/session-1/state.json"),
+        JSON.stringify({ id: "session-1", cwd: home, environmentCwd: home }));
       // The same journal still taints without a certified cancelling row.
       for (const release of [undefined, certified("ask", "2.3.3"), certified("swarm"),
         { operationKind: "ask", kimiVersion: "2.99.0", certification: "uncertified" as const }]) {
@@ -1076,6 +1078,36 @@ describe("G2: print cancels a create-time default_plan_mode enter", () => {
       }
       // An enter followed only by an unterminated, unparseable tail is never cancelled.
       expect(await scan("enter-tail", `${ENTER}\n{"type":"plan_mode.canc`)).toMatchObject(tainted);
+    });
+  });
+});
+
+describe("stock 2.9.0 resume binding", () => {
+  test("an unpinned session follows the present project root; an explicit local binding wins", async () => {
+    await withHome("project-root-resume", async (home) => {
+      const session = "session_alpha";
+      const journal = await writeJournal(home, "project", session, "main", []);
+      const state = path.resolve(path.dirname(journal), "../../state.json");
+      const scan = () => scanSessionJournalsForPlan(home, session, home, { requireExactMetadata: true });
+      const metadata = { id: session, cwd: home };
+      await writeFile(state, JSON.stringify(metadata));
+      const registry = path.join(home, "projects.json");
+      const setRoot = (root: string) => writeFile(registry, JSON.stringify({ schema_version: 2, projects: { project: { root } } }));
+      expect((await scan()).kind).toBe("unavailable");
+      await writeFile(path.join(home, "workspaces.json"), JSON.stringify({ workspaces: { project: {
+        root: home, name: "original", created_at: "2026-12-01", last_opened_at: "2026-12-01",
+      } } }));
+      expect((await scan()).kind).toBe("clean");
+      await writeFile(registry, JSON.stringify({ schema_version: 1, projects: { project: { root: home } } }));
+      expect((await scan()).kind).toBe("clean");
+      await setRoot(home);
+      expect((await scan()).kind).toBe("clean");
+      await setRoot(path.dirname(home));
+      expect(await scan()).toMatchObject({ kind: "environment", recordType: "project.primaryRoot" });
+      await writeFile(state, JSON.stringify({ ...metadata, environmentCwd: home }));
+      expect((await scan()).kind).toBe("clean");
+      await mkdir(path.join(home, "sessions", "duplicate", session), { recursive: true });
+      expect((await scan()).kind).toBe("unavailable");
     });
   });
 });

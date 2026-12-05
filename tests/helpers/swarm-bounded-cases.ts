@@ -90,7 +90,7 @@ export async function runAdmissionCase(mode:string):Promise<void> {
   assert(recovery.launches.every((launch:any)=>launch.kind==='print'),'direct worker must not launch activation web processes');
   assert.equal(result.database.jobs[0].kimi_session_id_source,'announced');
   for(const id of ['call_single_swarm','call_single_agent'])assert(byCall(result,id).result.result.isError);
-  assert.match(byCall(result,'call_single_swarm').result.result.output,/^Swarm mode is off, so AgentSwarm did not run and no subagents were started\./);
+  assert.match(byCall(result,'call_single_swarm').result.result.output, EXPECTED_VERSION === '2.9.0' ? /^kimi-plugin-cc safety hook: AgentSwarm denied: concurrency 1 uses one worker directly/ : /^Swarm mode is off, so AgentSwarm did not run and no subagents were started\./);
   assert.match(byCall(result,'call_single_agent').result.result.output,/^kimi-plugin-cc safety hook: singular Agent delegation is denied/);
   const positive=byCall(result,'call_single_write');assert.equal(!!positive.result.result.isError,!write);
   assert.equal(await readFile(path.join(BASE,mode,'workspace','seed.txt'),'utf8'),'original\n');

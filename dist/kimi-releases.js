@@ -27,13 +27,23 @@ const BASELINE = Object.freeze([
     "bounded-swarm",
     "web-json-ready",
 ]);
+const STOCK_29 = Object.freeze([
+    "hook-schema",
+    "acp-preparation",
+    "strict-local-context",
+    "text-block-result",
+    "print-cancels-plan",
+    "local-environment",
+    "bounded-swarm",
+]);
 /** Ascending. Order is visible in error messages and in the exported version arrays. */
 export const KIMI_V2_RELEASES = Object.freeze([
     { version: "2.8.0", commit: "46d9085f", scope: "all", capabilities: BASELINE },
     { version: "2.8.1", commit: "62402f17", scope: "all", capabilities: BASELINE },
+    { version: "2.9.0", commit: "914549ff", scope: "all", capabilities: STOCK_29 },
 ]);
 /**
- * Mechanics an uncertified release borrows from its row: only the fresh-print
+ * Mechanics an uncertified release borrows from its row: the stricter local-context checks and fresh-print
  * argv (`--environment local`, which can only narrow where it runs).
  * Everything else (hook schema, swarm, web lifecycle, and every per-release
  * relaxation) stays exact, because each rests on behaviour proven for that
@@ -41,6 +51,7 @@ export const KIMI_V2_RELEASES = Object.freeze([
  */
 const BORROWABLE_CAPABILITIES = new Set([
     "local-environment",
+    "strict-local-context",
 ]);
 const PLAIN_VERSION = /^(\d+)\.(\d+)\.(\d+)$/;
 let smokeCandidateRelease;
@@ -73,7 +84,7 @@ export function registerSmokeCandidateReleaseForTests(version) {
         version,
         commit: "00000000",
         scope: "all",
-        capabilities: BASELINE,
+        capabilities: resolveKimiRelease(version).release.capabilities,
     });
     smokeCandidateRelease = registered;
     return () => {

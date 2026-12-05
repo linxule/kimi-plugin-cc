@@ -72,9 +72,9 @@ describe("kimi execution plan (>= 2.8.0 floor)", () => {
   });
 
   test("native-v2 certifies only the exact >= 2.8.0 per-operation set under the no-plan profile", async () => {
-    expect(NATIVE_V2_ANY_OPERATION_VERSIONS).toEqual(["2.8.0", "2.8.1"]);
+    expect(NATIVE_V2_ANY_OPERATION_VERSIONS).toEqual(["2.8.0", "2.8.1", "2.9.0"]);
     for (const operationKind of ["swarm", "swarm-write"] as const) {
-      expect(NATIVE_V2_CERTIFIED.get(operationKind)).toEqual(["2.8.0", "2.8.1"]);
+      expect(NATIVE_V2_CERTIFIED.get(operationKind)).toEqual(["2.8.0", "2.8.1", "2.9.0"]);
     }
     expect([...NATIVE_V2_CERTIFIED.keys()].sort()).toEqual(
       ["ask", "challenge", "pursue", "rescue", "review", "swarm", "swarm-write"],
@@ -161,6 +161,7 @@ describe("kimi execution plan (>= 2.8.0 floor)", () => {
       KIMI_PLUGIN_CC_KIMI_BIN: "bun",
       KIMI_PLUGIN_CC_SKIP_HOOK_CHECK: "1",
       KIMI_PLUGIN_CC_KIMI_PREFIX_ARGS: JSON.stringify(["run", mockCliPath]),
+      KIMI_PLUGIN_CC_DATA: path.join(cwd, "plugin-data"),
       KIMI_CODE_HOME: kimiHome,
       KIMI_PLUGIN_CC_MOCK_VERSION: "2.8.0",
     };
@@ -253,6 +254,7 @@ describe("kimi execution plan (>= 2.8.0 floor)", () => {
       KIMI_PLUGIN_CC_KIMI_BIN: "bun",
       KIMI_PLUGIN_CC_SKIP_HOOK_CHECK: "1",
       KIMI_PLUGIN_CC_KIMI_PREFIX_ARGS: JSON.stringify(["run", mockCliPath]),
+      KIMI_PLUGIN_CC_DATA: path.join(cwd, "plugin-data"),
       KIMI_CODE_HOME: kimiHome,
     };
     const stderr = { write: () => true } as unknown as NodeJS.WritableStream;
@@ -291,6 +293,7 @@ describe("kimi execution plan (>= 2.8.0 floor)", () => {
       KIMI_PLUGIN_CC_KIMI_BIN: "bun",
       KIMI_PLUGIN_CC_SKIP_HOOK_CHECK: "1",
       KIMI_PLUGIN_CC_KIMI_PREFIX_ARGS: JSON.stringify(["run", mockCliPath]),
+      KIMI_PLUGIN_CC_DATA: path.join(cwd, "plugin-data"),
       KIMI_CODE_HOME: path.join(cwd, "kimi-home"),
       KIMI_PLUGIN_CC_STRICT_VERSIONS: "",
       KIMI_PLUGIN_CC_MOCK_VERSION: "2.99.0",
@@ -300,7 +303,7 @@ describe("kimi execution plan (>= 2.8.0 floor)", () => {
     try {
       for (const operationKind of ["ask", "review", "challenge"] as const) {
         const plan = await prepareKimiExecutionPlan({ operationKind, cwd, env, stderr });
-        const warning = `kimi-code 2.99.0 is not certified by this plugin release; running ${operationKind} read-only with 2.8.1 mechanics.`;
+        const warning = `kimi-code 2.99.0 is not certified by this plugin release; running ${operationKind} read-only with 2.9.0 mechanics.`;
         expect(plan).toMatchObject({
           operationKind, intendedEngine: "native-v2", kimiVersion: "2.99.0",
           certification: "uncertified", safetyProfile: NATIVE_V2_SAFETY_PROFILE, warnings: [warning],
@@ -463,6 +466,7 @@ describe("kimi execution plan (>= 2.8.0 floor)", () => {
       KIMI_PLUGIN_CC_KIMI_BIN: "bun",
       KIMI_PLUGIN_CC_SKIP_HOOK_CHECK: "1",
       KIMI_PLUGIN_CC_KIMI_PREFIX_ARGS: JSON.stringify(["run", mockCliPath]),
+      KIMI_PLUGIN_CC_DATA: path.join(cwd, "plugin-data"),
       KIMI_CODE_HOME: path.join(cwd, "kimi-home"),
       KIMI_PLUGIN_CC_STRICT_VERSIONS: "",
       KIMI_PLUGIN_CC_SKIP_VERSION_PROBE: "",

@@ -39,7 +39,7 @@ function makeMockEnv(pluginDataRoot: string, scenario: string, invocationPath: s
     KIMI_PLUGIN_CC_KIMI_PREFIX_ARGS: JSON.stringify(["run", mockCliPath]),
     KIMI_PLUGIN_CC_MOCK_SCENARIO: scenario,
     KIMI_PLUGIN_CC_MOCK_INVOCATION_PATH: invocationPath,
-    KIMI_PLUGIN_CC_NODE_BIN: "node",
+    KIMI_PLUGIN_CC_NODE_BIN: Bun.which("node")!,
     KIMI_PLUGIN_CC_SKIP_HOOK_CHECK: "1",
   };
 }

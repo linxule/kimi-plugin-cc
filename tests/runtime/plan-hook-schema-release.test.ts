@@ -66,19 +66,19 @@ const INTERRUPT_HOOK = '[[hooks]]\nevent = "Interrupt"\ncommand = "foreign-hook"
 
 describe.skipIf(process.platform === "win32")("plan-time hook-schema check uses the plan's exact probe", () => {
   test("refuses when the uncertified release the job runs cannot load a version-sensitive hook", async () => {
-    const c = await makeCase("2.9.0", "2.8.0", INTERRUPT_HOOK);
+    const c = await makeCase("2.9.1", "2.8.0", INTERRUPT_HOOK);
     await expect(
       prepareKimiExecutionPlan({ operationKind: "review", cwd: c.project, env: c.env }),
     ).rejects.toMatchObject({
       code: "KIMI_HOOK_SET_INVALID",
       stage: "kimi-engine.plan",
-      details: { kimi_version: "2.9.0", retryable_after_setup: false },
+      details: { kimi_version: "2.9.1", retryable_after_setup: false },
     });
     expect(await c.calls()).toEqual([c.project]);
   });
 
   test("accepts the hook set when the job's certified >= 2.8.0 release supports it, with one probe", async () => {
-    const c = await makeCase("2.8.0", "2.9.0", INTERRUPT_HOOK);
+    const c = await makeCase("2.8.0", "2.9.1", INTERRUPT_HOOK);
     const plan = await prepareKimiExecutionPlan({ operationKind: "review", cwd: c.project, env: c.env });
     expect(plan.kimiVersion).toBe("2.8.0");
     expect(await c.calls()).toEqual([c.project]);

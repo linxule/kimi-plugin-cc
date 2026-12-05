@@ -4,10 +4,10 @@ import { sleep } from "./util.js";
 import { collectDescendantIdentities, collectProcessGroupsIdentities, probeProcessIdentity, processGroupIsProvenEmpty, revalidateProcessIdentities, type ProcessIdentity } from "./process-tree.js";
 
 export type SwarmRecoveryEvent =
-  | { kind: "web-spawn" | "print-spawn" | "web-exit" | "print-exit" | "disabled" }
-  | { kind: "web-processes" | "print-processes"; identities: ProcessIdentity[]; complete: boolean }
+  | { kind: "acp-spawn" | "acp-exit" | "web-spawn" | "print-spawn" | "web-exit" | "print-exit" | "disabled" }
+  | { kind: "acp-processes" | "web-processes" | "print-processes"; identities: ProcessIdentity[]; complete: boolean }
   | ({ kind: "print-processes-snapshot"; identities: ProcessIdentity[]; complete: boolean } & Partial<PrintRootEvidence>)
-  | { kind: "session"; sessionId: string; workspaceId: string };
+  | { kind: "session" | "prepared-session"; sessionId: string; workspaceId: string };
 /**
  * What the launcher knows about a print root without having read its identity.
  * Only a launch with no recorded root consults it; a missing field counts as false.
@@ -21,7 +21,7 @@ export interface PrintRootEvidence {
   rootGroupEmpty: boolean;
 }
 export interface RecoveryLaunch {
-  kind: "web" | "print";
+  kind: "web" | "acp" | "print";
   pending: boolean;
   identities: ProcessIdentity[];
   quiescent: boolean;
@@ -32,6 +32,8 @@ export interface RecoveryLaunch {
 }
 export interface SwarmRecoveryRecord {
   schema: 1;
+  /** Stop is complete only after the recorded processes settle; saved mode is not running work. */
+  settlementOnly?: true;
   jobId: string;
   ownerPid: number;
   owner: ProcessIdentity | null;
@@ -47,19 +49,19 @@ export interface SwarmRecoveryRecord {
 
 export function recordRecoveryEvent(store: JobStore, record: SwarmRecoveryRecord, event: SwarmRecoveryEvent): void {
   record.complete = false;
-  if (event.kind === "session") {
+  if (event.kind === "session" || event.kind === "prepared-session") {
     record.session = { sessionId: event.sessionId, workspaceId: event.workspaceId };
     // Write-ahead: this must commit before the profile mutation is attempted.
-    record.sessionDirty = true;
+    record.sessionDirty = event.kind === "session";
   } else if (event.kind === "disabled") {
     record.sessionDirty = false;
   } else if (event.kind.endsWith("-spawn")) {
-    record.launches.push({ kind: event.kind === "web-spawn" ? "web" : "print", pending: true, identities: [], quiescent: false, uncertain: false });
+    record.launches.push({ kind: event.kind === "acp-spawn" ? "acp" : event.kind === "web-spawn" ? "web" : "print", pending: true, identities: [], quiescent: false, uncertain: false });
   } else {
-    const kind = event.kind.startsWith("web-") ? "web" : "print";
+    const kind = event.kind.startsWith("acp-") ? "acp" : event.kind.startsWith("web-") ? "web" : "print";
     const launch = [...record.launches].reverse().find((entry) => entry.kind === kind);
     if (!launch) throw recoveryError("Missing durable launch intent.");
-    if (event.kind === "web-exit" || event.kind === "print-exit") {
+    if (event.kind === "acp-exit" || event.kind === "web-exit" || event.kind === "print-exit") {
       launch.quiescent = true;
       launch.pending = false;
     } else if (event.kind === "print-processes-snapshot") {

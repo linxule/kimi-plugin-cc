@@ -30,6 +30,12 @@ export type KimiReleaseCapability =
   | "hook-schema"
   /** Loopback `kimi web` preactivation lifecycle for swarm. */
   | "web-preactivation"
+  /** Stock stdio ACP creates an idle swarm session without starting the web server. */
+  | "acp-preparation"
+  /** Bind the print root explicitly and check all input-rewriting hook layers. */
+  | "strict-local-context"
+  /** A tool result can be one structured text block instead of a plain string. */
+  | "text-block-result"
   /** `--environment local` on a fresh print, and the local binding on a web session. */
   | "local-environment"
   /** Swarm status read from WebSocket agent state instead of REST `/status`. */
@@ -65,10 +71,21 @@ const BASELINE: readonly KimiReleaseCapability[] = Object.freeze([
   "web-json-ready",
 ]);
 
+const STOCK_29: readonly KimiReleaseCapability[] = Object.freeze([
+  "hook-schema",
+  "acp-preparation",
+  "strict-local-context",
+  "text-block-result",
+  "print-cancels-plan",
+  "local-environment",
+  "bounded-swarm",
+]);
+
 /** Ascending. Order is visible in error messages and in the exported version arrays. */
 export const KIMI_V2_RELEASES: readonly KimiRelease[] = Object.freeze([
   { version: "2.8.0", commit: "46d9085f", scope: "all", capabilities: BASELINE },
   { version: "2.8.1", commit: "62402f17", scope: "all", capabilities: BASELINE },
+  { version: "2.9.0", commit: "914549ff", scope: "all", capabilities: STOCK_29 },
 ] satisfies KimiRelease[]);
 
 /** Which row's engine mechanics apply to a version, and whether that version is the row itself. */
@@ -79,7 +96,7 @@ export interface KimiReleaseResolution {
 }
 
 /**
- * Mechanics an uncertified release borrows from its row: only the fresh-print
+ * Mechanics an uncertified release borrows from its row: the stricter local-context checks and fresh-print
  * argv (`--environment local`, which can only narrow where it runs).
  * Everything else (hook schema, swarm, web lifecycle, and every per-release
  * relaxation) stays exact, because each rests on behaviour proven for that
@@ -87,6 +104,7 @@ export interface KimiReleaseResolution {
  */
 const BORROWABLE_CAPABILITIES: ReadonlySet<KimiReleaseCapability> = new Set<KimiReleaseCapability>([
   "local-environment",
+  "strict-local-context",
 ]);
 
 const PLAIN_VERSION = /^(\d+)\.(\d+)\.(\d+)$/;
@@ -123,7 +141,7 @@ export function registerSmokeCandidateReleaseForTests(version: string): () => vo
     version,
     commit: "00000000",
     scope: "all",
-    capabilities: BASELINE,
+    capabilities: resolveKimiRelease(version)!.release.capabilities,
   });
   smokeCandidateRelease = registered;
   return () => {

@@ -10,7 +10,8 @@ import { assertExecutionPlanMatchesSpawn, assertNoUnsafeExperimentalSelector, } 
 import { resolveKimiHome } from "./kimi-home.js";
 import { kimiJournalRecords, UNPARSEABLE_JOURNAL_LINE } from "./kimi-journal.js";
 import { kimiCertifiedReleaseHas, kimiReleaseHas, kimiVersionsWith } from "./kimi-releases.js";
-import { assertNativeV2Preflight } from "./native-v2-preflight.js";
+import { openAcpSwarmSession } from "./swarm-acp.js";
+import { assertNativeV2Preflight, scanSessionJournalsForPlan } from "./native-v2-preflight.js";
 import { usesBoundedSwarmPolicy } from "./swarm-policy.js";
 import { installBoundedSwarmToolPolicy } from "./swarm-tool-policy.js";
 import { sleep } from "./util.js";
@@ -34,15 +35,21 @@ const ESCALATION_MS = 1_500;
 const POST_KILL_QUIESCENCE_MS = 500;
 const ENV_MODEL_ALIAS = "__kimi_env_model__";
 export function requiresSwarmPreactivation(version) {
+    return requiresWebDeactivation(version) || kimiCertifiedReleaseHas(version, "acp-preparation");
+}
+export function requiresWebDeactivation(version) {
     return kimiCertifiedReleaseHas(version, "web-preactivation");
 }
 export async function preactivateSwarmSession(options) {
     const failureCode = "SWARM_ACTIVATION_FAILED";
+    if (kimiCertifiedReleaseHas(options.executionPlan.kimiVersion, "acp-preparation")) {
+        return await prepareAcpSession(options, failureCode);
+    }
     let web;
     let identity;
     let profileMutationAttempted = false;
     try {
-        const prepared = await prepareWebSpawn(options, failureCode);
+        const prepared = await prepareLifecycleSpawn(options, failureCode);
         throwIfAborted(options.signal, failureCode, "swarm-activation.pre-spawn");
         web = await startWebChild(options, prepared.env, prepared.expectedVersion, failureCode);
         await verifyMeta(web, prepared.expectedVersion, options.signal, failureCode);
@@ -87,11 +94,13 @@ export async function preactivateSwarmSession(options) {
 }
 export async function deactivateSwarmSession(options) {
     const failureCode = "SWARM_SESSION_CLEANUP_FAILED";
+    if (!requiresWebDeactivation(options.expectedVersion ?? options.executionPlan.kimiVersion))
+        throw failure(failureCode, "swarm.cleanup", "This release does not use web deactivation.");
     let web;
     try {
         // Cleanup must still run when activation left no journal or the print run tainted it;
         // the print spawn owns resume plan-taint refusal.
-        const prepared = await prepareWebSpawn(options, failureCode);
+        const prepared = await prepareLifecycleSpawn(options, failureCode);
         throwIfAborted(options.signal, failureCode, "swarm-deactivation.pre-spawn");
         web = await startWebChild(options, prepared.env, prepared.expectedVersion, failureCode);
         await verifyMeta(web, prepared.expectedVersion, options.signal, failureCode);
@@ -115,7 +124,7 @@ async function setSwarmMode(web, prepared, identity, active, model, signal, fail
     await shutdownWeb(web, signal, failureCode);
     await requireSwarmJournal(prepared.kimiHome, identity, active ? "enter" : "exit", signal, failureCode);
 }
-async function prepareWebSpawn(options, failureCode) {
+async function prepareLifecycleSpawn(options, failureCode) {
     throwIfAborted(options.signal, failureCode, "swarm-activation.pre-spawn");
     const prefixArgs = options.prefixArgs ?? [];
     assertExecutionPlanMatchesSpawn(options.executionPlan, options.command, prefixArgs, options.env);
@@ -165,8 +174,26 @@ async function startWebChild(options, env, expectedVersion, failureCode) {
         "--log-level",
         "error",
     ];
+    const owned = spawnLifecycle(options, env, args, "web", failureCode);
+    owned.child.stdin.end();
+    try {
+        const ready = await waitForReadyLine(owned, expectedVersion, options.signal, failureCode);
+        await refreshOwnedDescendants(owned);
+        if (owned.recoveryFailed)
+            throw failure(failureCode, "swarm-activation.recovery", "Cannot persist web ownership; refusing session mutation.");
+        return Object.assign(owned, ready);
+    }
+    catch (error) {
+        const primary = asSafeFailure(error, failureCode, "swarm-activation.ready");
+        if (!(await teardownOwnedChild(owned))) {
+            throw failure("SWARM_SESSION_CLEANUP_FAILED", "swarm-activation.ready-cleanup", "The Kimi web process tree did not become quiescent after startup failed.", { activation_error: errorReference(primary), process_cleanup_unverified: true });
+        }
+        throw primary;
+    }
+}
+function spawnLifecycle(options, env, args, transport, failureCode) {
     let child;
-    options.onRecoveryEvent?.({ kind: "web-spawn" });
+    options.onRecoveryEvent?.({ kind: transport === "web" ? "web-spawn" : "acp-spawn" });
     try {
         child = spawn(options.command, args, {
             cwd: options.cwd,
@@ -176,7 +203,7 @@ async function startWebChild(options, env, expectedVersion, failureCode) {
         });
     }
     catch {
-        options.onRecoveryEvent?.({ kind: "web-exit" });
+        options.onRecoveryEvent?.({ kind: transport === "web" ? "web-exit" : "acp-exit" });
         throw failure(failureCode, "swarm-activation.spawn", "Failed to spawn the Kimi web lifecycle process.");
     }
     let exited = false;
@@ -199,12 +226,9 @@ async function startWebChild(options, env, expectedVersion, failureCode) {
     child.stderr.on("data", () => undefined);
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
-    try {
-        child.stdin.end();
-    }
-    catch {
-    }
+    child.stdin.on("error", () => { processError = true; });
     const owned = {
+        transport,
         child,
         closePromise,
         descendants: [],
@@ -220,20 +244,40 @@ async function startWebChild(options, env, expectedVersion, failureCode) {
         },
     };
     startDescendantTracking(owned);
+    return owned;
+}
+async function prepareAcpSession(options, code) {
+    const prepared = await prepareLifecycleSpawn(options, code);
+    const owned = spawnLifecycle(options, { ...prepared.env, KIMI_CODE_SWARM: "1" }, [...(options.prefixArgs ?? []), "acp"], "acp", code);
+    let sessionId;
     try {
-        const ready = await waitForReadyLine(owned, expectedVersion, options.signal, failureCode);
         await refreshOwnedDescendants(owned);
-        if (owned.recoveryFailed)
-            throw failure(failureCode, "swarm-activation.recovery", "Cannot persist web ownership; refusing session mutation.");
-        return Object.assign(owned, ready);
-    }
-    catch (error) {
-        const primary = asSafeFailure(error, failureCode, "swarm-activation.ready");
-        if (!(await teardownOwnedChild(owned))) {
-            throw failure("SWARM_SESSION_CLEANUP_FAILED", "swarm-activation.ready-cleanup", "The Kimi web process tree did not become quiescent after startup failed.", { activation_error: errorReference(primary), process_cleanup_unverified: true });
+        if (owned.recoveryFailed || (process.platform !== "win32" && !owned.rootIdentity)) {
+            throw failure(code, "swarm.acp", "Could not record ownership of the session creator.");
         }
-        throw primary;
+        sessionId = await openAcpSwarmSession(owned.child, options.cwd, prepared.expectedVersion, options.model, options.signal);
+        owned.child.stdin.end();
+        const settlement = await waitForChildClose(owned, options.signal, code);
+        if (owned.processError || settlement.exitCode !== 0)
+            throw failure(code, "swarm.acp", "Session creator did not exit cleanly.");
     }
+    finally {
+        if (!(await teardownOwnedChild(owned)))
+            throw failure("SWARM_SESSION_CLEANUP_FAILED", "swarm.acp", "Could not verify session creator quiescence.", { process_cleanup_unverified: true });
+    }
+    const scan = await scanSessionJournalsForPlan(prepared.kimiHome, sessionId, options.cwd, { requireExactMetadata: true });
+    if (scan.kind !== "clean" || scan.journals.length !== 1) {
+        throw failure(code, "swarm.acp", "Expected one fresh local session journal at the execution root.");
+    }
+    const relative = path.relative(path.join(prepared.kimiHome, "sessions"), scan.journals[0]).split(path.sep);
+    if (relative.length !== 5 || relative.slice(1).join("/") !== sessionId + "/agents/main/wire.jsonl") {
+        throw failure(code, "swarm.acp", "Unexpected journal identity for the prepared session.");
+    }
+    const identity = { sessionId, workspaceId: relative[0] };
+    await requireSwarmJournal(prepared.kimiHome, identity, "enter", options.signal, code, true);
+    await installBoundedSwarmToolPolicy(prepared.kimiHome, identity, options.signal);
+    options.onRecoveryEvent?.({ kind: "prepared-session", ...identity });
+    return identity;
 }
 async function waitForReadyLine(owned, _expectedVersion, signal, failureCode) {
     throwIfAborted(signal, failureCode, "swarm-activation.ready");
@@ -745,14 +789,14 @@ async function readBoundedResponse(response, failureCode, route) {
     }
     return new TextDecoder().decode(combined);
 }
-async function requireSwarmJournal(kimiHome, identity, expected, signal, failureCode) {
+async function requireSwarmJournal(kimiHome, identity, expected, signal, failureCode, requireFresh = false) {
     const stage = expected === "enter" ? "swarm-activation.journal" : "swarm-deactivation.journal";
     const journalPath = path.join(kimiHome, "sessions", identity.workspaceId, identity.sessionId, "agents", "main", "wire.jsonl");
     const deadline = Date.now() + JOURNAL_TIMEOUT_MS;
     let observed = "missing";
     while (true) {
         throwIfAborted(signal, failureCode, stage);
-        observed = await readSwarmJournalState(journalPath);
+        observed = await readSwarmJournalState(journalPath, requireFresh);
         if (observed === expected)
             return;
         const remaining = deadline - Date.now();
@@ -762,7 +806,7 @@ async function requireSwarmJournal(kimiHome, identity, expected, signal, failure
         await delay(Math.min(JOURNAL_POLL_MS, remaining), signal, failureCode, stage);
     }
 }
-async function readSwarmJournalState(journalPath) {
+async function readSwarmJournalState(journalPath, requireFresh) {
     let handle;
     try {
         handle = await open(journalPath, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0));
@@ -796,6 +840,8 @@ async function readSwarmJournalState(journalPath) {
             }
             if (!isRecord(record))
                 continue;
+            if (requireFresh && typeof record.type === "string" && /^(turn\.|context\.append_loop_event$|subagent\.spawned$)/.test(record.type))
+                return "other";
             if (record.type === "swarm_mode.enter") {
                 state = record.trigger === "manual" ? "enter" : "other";
             }
@@ -869,7 +915,7 @@ async function refreshOwnedDescendants(owned) {
             owned.lastSnapshotComplete = false;
         }
         try {
-            owned.onRecoveryEvent?.({ kind: "web-processes", identities: [...(owned.rootIdentity ? [owned.rootIdentity] : []), ...owned.descendants], complete: owned.lastSnapshotComplete });
+            owned.onRecoveryEvent?.({ kind: owned.transport === "acp" ? "acp-processes" : "web-processes", identities: [...(owned.rootIdentity ? [owned.rootIdentity] : []), ...owned.descendants], complete: owned.lastSnapshotComplete });
         }
         catch {
             owned.recoveryFailed = true;
@@ -882,7 +928,7 @@ async function refreshOwnedDescendants(owned) {
 async function teardownOwnedChild(owned) {
     const quiescent = await teardownOwnedChildInner(owned);
     if (quiescent && !owned.recoveryFailed) {
-        owned.onRecoveryEvent?.({ kind: "web-exit" });
+        owned.onRecoveryEvent?.({ kind: owned.transport === "acp" ? "acp-exit" : "web-exit" });
         return true;
     }
     return false;

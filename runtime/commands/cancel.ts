@@ -1,3 +1,4 @@
+import { runRecoverSwarm } from "./recover-swarm.js";
 import { RuntimeError } from "../errors.js";
 import { resolveRepoIdentity } from "../git.js";
 import { isPidAlive, killPid, lineagePhase, markJobCancelled, sweepStaleJobs } from "../jobs.js";
@@ -37,7 +38,8 @@ export async function runCancel(argv: string[], context: CommandContext): Promis
       throw new RuntimeError("JOB_NOT_FOUND", "No running job was found to cancel.", "cancel.lookup");
     }
 
-    if (job.status !== "running") {
+    const recovery = store.getSwarmRecovery(job.job_id)?.record;
+    if (job.status !== "running" && !(recovery?.settlementOnly && !recovery.complete)) {
       return `${JSON.stringify(
         {
           job_id: job.job_id,
@@ -58,10 +60,46 @@ export async function runCancel(argv: string[], context: CommandContext): Promis
       );
     }
 
-    const recovery = store.getSwarmRecovery(job.job_id)?.record;
+    const settleStoppedSwarm = async () => {
+      if (!recovery?.owner) throw new RuntimeError("SWARM_RECOVERY_REQUIRED", "No verified swarm owner.", "cancel.settlement");
+      const deadline = Date.now() + 4000;
+      while (true) {
+        const current = store.getSwarmRecovery(job.job_id)?.record;
+        if (current?.complete && store.getJob(job.job_id)?.status !== "running") break;
+        const live = await revalidateProcessIdentities([recovery.owner]);
+        if (!live.complete || live.groupChanged?.length) throw new RuntimeError("SWARM_RECOVERY_REQUIRED", "Cannot verify swarm owner identity.", "cancel.settlement");
+        if (!live.identities.length) {
+          if (!current?.owner) throw new RuntimeError("SWARM_RECOVERY_REQUIRED", "No current swarm recovery owner.", "cancel.settlement");
+          const owner = current.owner;
+          if (store.getMcpTask(job.job_id)) {
+            const boundOwner = context.mcpCompanionIdentity;
+            if (!boundOwner || boundOwner.pid !== owner.pid || boundOwner.startToken !== owner.startToken ||
+                boundOwner.processGroupId !== owner.processGroupId) {
+              throw new RuntimeError("MCP_PROCESS_IDENTITY_MISMATCH", "The MCP task does not identify this swarm's recorded owner.", "cancel.settlement");
+            }
+            // Validate the captured worker against the durable identities even when the owner is gone.
+            const boundKimi = context.mcpKimiIdentity;
+            if (!boundKimi && current.launches.some(launch => launch.kind === "print" && !launch.quiescent && launch.identities.length > 0)) {
+              throw new RuntimeError("CANCEL_NOT_SUPPORTED", "The MCP task has no captured identity for the unsettled print process.", "cancel.settlement");
+            }
+            if (boundKimi && !current.launches.some(launch => launch.kind === "print" && launch.identities.some(id =>
+              id.pid === boundKimi.pid && id.processGroupId === boundKimi.processGroupId && id.startToken === boundKimi.startToken))) {
+              throw new RuntimeError("MCP_PROCESS_IDENTITY_MISMATCH", "The MCP task does not identify this swarm's recorded print process.", "cancel.settlement");
+            }
+          }
+          await runRecoverSwarm([job.job_id, "--apply"], context, true);
+          break;
+        }
+        if (Date.now() >= deadline) throw new RuntimeError("SWARM_RECOVERY_REQUIRED", "Swarm owner has not settled; cancellation is not confirmed.", "cancel.settlement");
+        await sleep(50);
+      }
+      return JSON.stringify({ job_id: job.job_id, status: store.getJob(job.job_id)?.status, message: "Swarm processes settled." }) + "\n";
+    };
+    if (recovery?.settlementOnly && job.status !== "running") return await settleStoppedSwarm();
     if (recovery) {
       const identity = recovery.owner;
       const verified = identity && identity.pid === job.pid ? await revalidateProcessIdentities([identity]) : undefined;
+      if (recovery.settlementOnly && verified?.complete && !verified.groupChanged?.length && verified.identities.length === 0) return await settleStoppedSwarm();
       if (!verified?.complete || verified.groupChanged?.length || verified.identities.length !== 1) {
         throw new RuntimeError("SWARM_RECOVERY_REQUIRED", `Recorded swarm ownership is no longer live or verifiable. Preview companion.sh recover-swarm ${job.job_id}; no process was signalled.`, "cancel.identity");
       }
@@ -125,6 +163,7 @@ export async function runCancel(argv: string[], context: CommandContext): Promis
 
     const cancelled = await waitForCancellation(paths, job.job_id);
     if (cancelled) {
+      if (recovery?.settlementOnly) return await settleStoppedSwarm();
       return `${JSON.stringify(
         {
           job_id: cancelled.job_id,
@@ -142,6 +181,7 @@ export async function runCancel(argv: string[], context: CommandContext): Promis
       signalJobProcesses(job, "SIGKILL", { companion: companionMatches, kimi: !recovery && kimiMatches });
     }
 
+    if (recovery?.settlementOnly) return await settleStoppedSwarm();
     await withJobStore(paths, async (forcedStore) => {
       const current = forcedStore.getJob(job.job_id);
       if (current?.status === "running") {

@@ -3,23 +3,23 @@ import { sleep } from "./util.js";
 import { collectDescendantIdentities, collectProcessGroupsIdentities, probeProcessIdentity, processGroupIsProvenEmpty, revalidateProcessIdentities } from "./process-tree.js";
 export function recordRecoveryEvent(store, record, event) {
     record.complete = false;
-    if (event.kind === "session") {
+    if (event.kind === "session" || event.kind === "prepared-session") {
         record.session = { sessionId: event.sessionId, workspaceId: event.workspaceId };
         // Write-ahead: this must commit before the profile mutation is attempted.
-        record.sessionDirty = true;
+        record.sessionDirty = event.kind === "session";
     }
     else if (event.kind === "disabled") {
         record.sessionDirty = false;
     }
     else if (event.kind.endsWith("-spawn")) {
-        record.launches.push({ kind: event.kind === "web-spawn" ? "web" : "print", pending: true, identities: [], quiescent: false, uncertain: false });
+        record.launches.push({ kind: event.kind === "acp-spawn" ? "acp" : event.kind === "web-spawn" ? "web" : "print", pending: true, identities: [], quiescent: false, uncertain: false });
     }
     else {
-        const kind = event.kind.startsWith("web-") ? "web" : "print";
+        const kind = event.kind.startsWith("acp-") ? "acp" : event.kind.startsWith("web-") ? "web" : "print";
         const launch = [...record.launches].reverse().find((entry) => entry.kind === kind);
         if (!launch)
             throw recoveryError("Missing durable launch intent.");
-        if (event.kind === "web-exit" || event.kind === "print-exit") {
+        if (event.kind === "acp-exit" || event.kind === "web-exit" || event.kind === "print-exit") {
             launch.quiescent = true;
             launch.pending = false;
         }

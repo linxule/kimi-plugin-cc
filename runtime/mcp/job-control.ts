@@ -309,7 +309,8 @@ export async function cancelMcpJob(
     if (task?.launch_error) return launchFailureResult(task);
     throw new RuntimeError("JOB_NOT_TERMINAL", `MCP job ${targetId ?? "<unknown>"} has not attached to a companion job.`, "mcp.cancel");
   }
-  if (job.status !== "running") {
+  // A terminal swarm may still have a recovery record with owned work to settle.
+  if (job.status !== "running" && job.operation_kind !== "swarm" && job.operation_kind !== "swarm-write") {
     const metadata = jobMetadata(task, job, workspace.cwd);
     return textResult(`${JSON.stringify({ ...metadata, message: "cancel is a no-op for terminal jobs." }, null, 2)}\n`, metadata);
   }
@@ -662,6 +663,9 @@ async function reconcileStaleCompanion(
 ): Promise<McpTaskRecord> {
   const updatedAt = Date.parse(job.updated_at);
   if (!Number.isFinite(updatedAt) || Date.now() - updatedAt < STALE_SWEEP_GRACE_MS) return task;
+  // The swarm journal owns the entire process tree. Polling must not signal its
+  // print process or finalize the job behind the recovery owner's back.
+  if (store.getSwarmRecovery(job.job_id)?.record.settlementOnly) return task;
   const companion = mcpCompanionIdentity(task);
   if (!companion) {
     throw new RuntimeError(

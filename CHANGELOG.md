@@ -2,6 +2,17 @@
 
 Release notes for notable plugin changes. Published tags and GitHub Releases never change.
 
+## 3.1.4 — 2026-12-05
+
+Stock Kimi Code 2.9.0 now runs ask, review, challenge, rescue, pursue, swarm and swarm-write. Exact 2.8.0 and 2.8.1 remain supported. No upstream fork or new host service is required.
+
+- Parallel swarms on 2.9.0 prepare a local session over stdio ACP and bind the job policy before its first turn. Stop ends owned work; the saved session can still show swarm mode.
+- Interrupted jobs recover their own workers and patches without disturbing sibling sessions or the user's checkout. Write swarms still return unapplied patches.
+- The plugin refuses competing hooks that can rewrite checked arguments, policies that suppress the managed hook, and mismatched saved execution roots. Denials must match the actual tool call.
+- Explicit managed-binary installs select 2.9.0. Existing Kimi installations are not upgraded by this release. A host reporting a stale managed hook needs its normal hook setup refreshed.
+
+[Exact-version certification and evidence](docs/upstream-2.9.0-certification.md).
+
 ## 3.1.3 — 2026-11-27
 
 Certifies exact kimi-code `2.8.1` for all 7 model operations and fixes two candidate-smoke harness gaps exposed by the 2026-11-27 patch monitor run. Certification evidence: [docs/upstream-2.8.1-certification.md](./docs/upstream-2.8.1-certification.md).

@@ -1315,6 +1315,7 @@ function buildArgs(opts: CliClientOptions): string[] {
     kimiReleaseHas(opts.executionPlan.kimiVersion ?? smokeCandidate, "local-environment")
   ) {
     args.push("--environment", "local");
+    if (kimiReleaseHas(opts.executionPlan.kimiVersion ?? smokeCandidate, "strict-local-context")) args.push("--environment-cwd", opts.cwd);
   }
   if (opts.resumeSessionId !== undefined) {
     args.push("-r", opts.resumeSessionId);
@@ -1390,6 +1391,8 @@ export function buildKimiCliEnvironment(opts: CliClientEnvironmentOptions): Node
   // outranks [experimental] config and the master flag upstream
   // (0.42.0-2.8.0), and "0" parses as false there, so these force both off
   // for print and web. 2.8.0 removed subagent fork and ignores its variable.
+  // Only the ACP session creator opts into native swarm; never inherit it on fresh turns.
+  env.KIMI_CODE_SWARM = "0";
   env.KIMI_CODE_EXPERIMENTAL_TOWER = "0";
   env.KIMI_CODE_EXPERIMENTAL_SUBAGENT_FORK = "0";
   // The master flag is read only from the child's own environment, so a

@@ -1,3 +1,4 @@
+import { requiresWebDeactivation } from "../../runtime/swarm-activation.js";
 import { recordRecoveryEvent, finishRecoveryRecord } from "../../runtime/swarm-recovery.js";
 import { describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
@@ -192,6 +193,7 @@ async function runSwarmFault(
     executionPlanFromPersisted: () => ({ command: "fake", prefixArgs: [], kimiVersion: "2.8.0" }),
     usesBoundedSwarmPolicy: () => false,
     requiresSwarmPreactivation: () => true,
+    requiresWebDeactivation,
     preactivateSwarmSession: async () => { throw activationError; },
     deactivateSwarmSession: async () => {
       deactivations += 1;

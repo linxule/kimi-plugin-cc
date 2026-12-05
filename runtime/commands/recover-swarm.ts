@@ -6,7 +6,7 @@ import { createCliCancellationHandlers } from "../cli-cancellation.js";
 import { RuntimeError } from "../errors.js";
 import { captureWorktreePatch, resolveRepoIdentity } from "../git.js";
 import { verifyHookInstalled } from "../hooks/install.js";
-import { markJobFailed } from "../jobs.js";
+import { markJobCancelled, markJobFailed } from "../jobs.js";
 import { JobStore } from "../job-store.js";
 import { executionPlanFromPersisted, prepareKimiExecutionPlan } from "../kimi-engine.js";
 import { resolveKimiHome } from "../kimi-home.js";
@@ -16,7 +16,7 @@ import { deactivateSwarmSession } from "../swarm-activation.js";
 import { assertRecoveryOwnerGone, finishRecoveryRecord, recordRecoveryEvent, recoverLaunch, recoveryError } from "../swarm-recovery.js";
 import type { CommandContext } from "../types.js";
 
-export async function runRecoverSwarm(argv: string[], context: CommandContext): Promise<string> {
+export async function runRecoverSwarm(argv: string[], context: CommandContext, stopping = false): Promise<string> {
   const positional = argv.filter((arg) => !arg.startsWith("-"));
   if (positional.length !== 1 || argv.some((arg) => arg.startsWith("-") && arg !== RECOVER_SWARM_SUPPORTED_FLAGS) || argv.filter((arg) => arg === RECOVER_SWARM_SUPPORTED_FLAGS).length > 1) {
     throw new RuntimeError("INVALID_ARGS", `Usage: companion.sh recover-swarm <job-id> [${RECOVER_SWARM_SUPPORTED_FLAGS}]. Defaults to preview.`, "swarm.recovery.args");
@@ -43,7 +43,12 @@ export async function runRecoverSwarm(argv: string[], context: CommandContext): 
       next_step: record.complete ? "No recovery is needed. Retained worktrees may be inspected and removed manually."
         : `Inspect this record; use companion.sh recover-swarm ${jobId} --apply only after the original job has stopped.` });
     const settleAbandonedJob = async () => {
-      if (job.status === "running") await markJobFailed(store, paths, job,
+      if (job.status !== "running") return;
+      if (stopping) {
+        await markJobCancelled(store, paths, job, "Swarm stopped and its recorded processes settled.", undefined, { phase: "cancelled" });
+        return;
+      }
+      await markJobFailed(store, paths, job,
         new RuntimeError("SWARM_OWNER_DISAPPEARED", "The original swarm companion stopped without reporting a result; resource recovery completed, not the task.", "swarm.recovery"),
         "Abandoned swarm resources recovered; task did not complete.", { phase: "failed" });
     };

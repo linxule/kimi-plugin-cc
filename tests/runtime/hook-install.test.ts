@@ -395,7 +395,7 @@ describe("verifyHookInstalled", () => {
     for (const testCase of [
       { event: "PermissionRequest", version: "2.7.3", installed: false },
       { event: "PermissionRequest", version: "2.8.0", installed: true },
-      { event: "PermissionRequest", version: "2.9.0", installed: false },
+      { event: "PermissionRequest", version: "2.9.1", installed: false },
       { event: "Interrupt", version: "0.14.0", installed: false },
       { event: "Interrupt", version: "2.8.0", installed: true },
       { event: "PermissionResult", version: "2.8.0", installed: true },

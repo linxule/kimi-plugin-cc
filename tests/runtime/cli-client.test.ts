@@ -329,9 +329,9 @@ describe("runCliPrompt", () => {
       const agentDir = path.join(home, "sessions", "wd_test", sessionId, "agents", "main");
       await mkdir(agentDir, { recursive: true });
       await writeFile(path.join(agentDir, "wire.jsonl"), `${JSON.stringify({ type: "environment.set_binding", environmentId: "local", cwd: root })}\n`);
-      await writeFile(path.join(agentDir, "..", "..", "state.json"), JSON.stringify({ environmentCwd: root }));
+      await writeFile(path.join(agentDir, "..", "..", "state.json"), JSON.stringify({ id: sessionId, cwd: root, environmentCwd: root }));
       options.resumeSessionId = sessionId;
-      for (const candidate of ["2.8.0", "2.8.1"]) {
+      for (const candidate of ["2.8.0", "2.8.1", "2.9.0"]) {
         options.env.KIMI_PLUGIN_CC_SMOKE_V2_CANDIDATE = candidate;
         await runCliPrompt(options);
         expect(capturedArgs).toEqual([
@@ -360,6 +360,7 @@ describe("runCliPrompt", () => {
           "run", mockKimiStreamPath,
           "--output-format", "stream-json",
           "--environment", "local",
+          ...(candidate !== "2.8.2" ? ["--environment-cwd", root] : []),
           "-p", "test prompt",
         ]);
       }
@@ -1362,6 +1363,7 @@ describe("native-v2 provenance", () => {
       });
       const uncertified = {
         ...uncertifiedBase,
+        env: { ...uncertifiedBase.env, KIMI_PLUGIN_CC_DATA: path.join(root, "plugin-data") },
         executionPlan: { ...uncertifiedBase.executionPlan, operationKind: "ask" as const, kimiVersion: "2.99.0", certification: "uncertified" as const },
         commandLabel: "ask",
       };

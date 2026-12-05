@@ -31,10 +31,13 @@
 import { constants as fsConstants } from "node:fs";
 import { lstat, open, readdir } from "node:fs/promises";
 import path from "node:path";
+import { readSmallFileSafe } from "./bounded-file.js";
+export { readSmallFileSafe } from "./bounded-file.js";
+import { assertHookInputIntegrity } from "./hook-input-integrity.js";
 import { RuntimeError } from "./errors.js";
 import { kimiCodeConfigPath } from "./kimi-home.js";
 import { kimiJournalRecords, UNPARSEABLE_JOURNAL_LINE } from "./kimi-journal.js";
-import { kimiCertifiedReleaseHas } from "./kimi-releases.js";
+import { kimiCertifiedReleaseHas, kimiReleaseHas } from "./kimi-releases.js";
 import { tomlErrorLocation } from "./util.js";
 import { parse as parseToml } from "./vendor/smol-toml/parse.js";
 /** `<kimiHome>/config.toml` is small hand-edited config, never a data file. */
@@ -52,46 +55,6 @@ function isTruthySelectorValue(value) {
     if (typeof value === "string")
         return TRUTHY_STRINGS.has(value.trim().toLowerCase());
     return false;
-}
-/**
- * Read a small file with the same no-follow, size-capped posture as the
- * config lock reader in runtime/hooks/config-safety.ts. Never partial-reads:
- * an oversized file refuses rather than being silently truncated.
- */
-export async function readSmallFileSafe(filePath, maxBytes) {
-    let handle;
-    try {
-        handle = await open(filePath, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0));
-    }
-    catch (error) {
-        const code = error.code;
-        if (code === "ENOENT")
-            return { kind: "absent" };
-        if (code === "ELOOP")
-            return { kind: "unreadable", reason: "path is a symbolic link" };
-        return { kind: "unreadable", reason: error.message };
-    }
-    try {
-        const stats = await handle.stat({ bigint: true });
-        if (!stats.isFile())
-            return { kind: "unreadable", reason: "not a regular file" };
-        if (stats.size > BigInt(maxBytes)) {
-            return { kind: "unreadable", reason: `exceeds ${maxBytes} byte cap` };
-        }
-        const size = Number(stats.size);
-        const buffer = Buffer.alloc(size);
-        let offset = 0;
-        while (offset < size) {
-            const { bytesRead } = await handle.read(buffer, offset, size - offset, offset);
-            if (bytesRead === 0)
-                break;
-            offset += bytesRead;
-        }
-        return { kind: "ok", contents: buffer.subarray(0, offset).toString("utf8") };
-    }
-    finally {
-        await handle.close().catch(() => undefined);
-    }
 }
 /** Read+parse `<kimiHome>/config.toml`. `config: null` means the file is
  * absent (upstream default applies); any read/parse failure fails closed. */
@@ -452,10 +415,10 @@ async function scanJournalLines(handle, expectedExecutionRoot, tolerateCancelled
         return taintEnter;
     return towerActive ? { kind: "tower" } : null;
 }
-async function inspectSessionMetadataEnvironment(statePath, expectedExecutionRoot) {
+async function inspectSessionMetadataEnvironment(statePath, expectedExecutionRoot, registry) {
     const read = await readSmallFileSafe(statePath, CONFIG_MAX_BYTES);
     if (read.kind === "absent")
-        return null;
+        return registry ? { kind: "unavailable", reason: "missing exact session metadata" } : null;
     if (read.kind === "unreadable") {
         return { kind: "unavailable", reason: `${statePath}: ${read.reason}` };
     }
@@ -470,6 +433,37 @@ async function inspectSessionMetadataEnvironment(statePath, expectedExecutionRoo
         return { kind: "unavailable", reason: `${statePath}: invalid session metadata` };
     }
     const record = metadata;
+    if (registry) {
+        if (!expectedExecutionRoot || record.id !== path.basename(path.dirname(statePath)) || record.cwd !== expectedExecutionRoot) {
+            return { kind: "environment", journal: statePath, recordType: "session.metadata.executionRoot" };
+        }
+        // A local, unpinned 2.9 session follows its project's *current* primary root.
+        if (record.environmentCwd === undefined) {
+            let file = path.join(registry.home, "projects.json");
+            let source = await readSmallFileSafe(file, CONFIG_MAX_BYTES);
+            const legacy = source.kind === "absent";
+            if (legacy) {
+                // On first use of 2.9 the CLI migrates this catalog, preserving each valid root.
+                file = path.join(registry.home, "workspaces.json");
+                source = await readSmallFileSafe(file, CONFIG_MAX_BYTES);
+            }
+            if (source.kind !== "ok")
+                return { kind: "unavailable", reason: "cannot verify the saved project's primary root" };
+            try {
+                const index = JSON.parse(source.contents);
+                const entry = legacy ? index?.workspaces?.[registry.workspace] : index?.projects?.[registry.workspace];
+                const recognized = legacy
+                    ? [entry?.name, entry?.created_at, entry?.last_opened_at].every(value => typeof value === "string")
+                    : index?.schema_version === 1 || index?.schema_version === 2;
+                if (!recognized || entry?.root !== expectedExecutionRoot) {
+                    return { kind: "environment", journal: file, recordType: "project.primaryRoot" };
+                }
+            }
+            catch {
+                return { kind: "unavailable", reason: "malformed project root registry" };
+            }
+        }
+    }
     const environmentId = record["environmentId"];
     if (environmentId !== undefined && environmentId !== "local") {
         return { kind: "environment", journal: statePath, recordType: "session.metadata.environmentId" };
@@ -506,6 +500,7 @@ export async function scanSessionJournalsForPlan(kimiHome, sessionId, expectedEx
         return { kind: "unavailable", reason: `could not enumerate the session tree: ${workspaceEntries.reason}` };
     }
     const journalPaths = [];
+    let foundSession = false;
     for (const workspaceEntry of workspaceEntries.entries) {
         // A symlinked entry in the session tree is refused, not skipped: a
         // symlinked agent (or workspace) directory has isDirectory() === false, so
@@ -520,11 +515,26 @@ export async function scanSessionJournalsForPlan(kimiHome, sessionId, expectedEx
         if (!workspaceEntry.isDirectory())
             continue;
         const sessionDir = path.join(sessionsDir, workspaceEntry.name, sessionId);
-        const metadataFinding = await inspectSessionMetadataEnvironment(path.join(sessionDir, "state.json"), expectedExecutionRoot);
+        const agentsDir = path.join(sessionDir, "agents");
+        if (options.requireExactMetadata) {
+            try {
+                const sessionEntry = await lstat(sessionDir);
+                if (!sessionEntry.isDirectory() || foundSession)
+                    return { kind: "unavailable", reason: "invalid or ambiguous session directory" };
+                foundSession = true;
+            }
+            catch (error) {
+                if (error.code === "ENOENT")
+                    continue;
+                return { kind: "unavailable", reason: "cannot inspect session directory" };
+            }
+            if (!await directoryIdentity(agentsDir))
+                return { kind: "unavailable", reason: "invalid or missing agents directory" };
+        }
+        const agentEntries = await boundedReaddir(agentsDir, DIR_ENUM_CAP);
+        const metadataFinding = await inspectSessionMetadataEnvironment(path.join(sessionDir, "state.json"), expectedExecutionRoot, options.requireExactMetadata ? { home: kimiHome, workspace: workspaceEntry.name } : undefined);
         if (metadataFinding !== null)
             return metadataFinding;
-        const agentsDir = path.join(sessionDir, "agents");
-        const agentEntries = await boundedReaddir(agentsDir, DIR_ENUM_CAP);
         if (agentEntries.kind === "absent")
             continue;
         if (agentEntries.kind === "cap-exceeded") {
@@ -537,6 +547,8 @@ export async function scanSessionJournalsForPlan(kimiHome, sessionId, expectedEx
         // a directory stored as `Main` answers to it, so the main journal is
         // identified by what that lookup reaches, not by the stored name.
         const mainIdentity = await directoryIdentity(path.join(agentsDir, "main"));
+        if (options.requireExactMetadata && mainIdentity === undefined)
+            return { kind: "unavailable", reason: "missing main agent" };
         for (const agentEntry of agentEntries.entries) {
             if (agentEntry.isSymbolicLink()) {
                 return {
@@ -590,6 +602,11 @@ export async function assertNativeV2Preflight(options) {
     const warnings = [];
     const stage = options.stage ?? "native-v2.preflight";
     const configPath = kimiCodeConfigPath(options.kimiHome);
+    const strictLocalContext = kimiReleaseHas(options.release?.kimiVersion, "strict-local-context");
+    if (strictLocalContext)
+        await assertHookInputIntegrity(options.kimiHome, options.env, {
+            requireSafeDefaults: !certifiedPrintLaunchHas(options, "local-environment"),
+        });
     // On a print-cancels-plan row the setting is read only inside
     // sessionLifecycleService.create(): a fresh print cancels that enter before
     // any turn (run-v2-print.ts), and `-r` on an existing session goes through
@@ -653,7 +670,7 @@ export async function assertNativeV2Preflight(options) {
         warnings.push(experimentalSelectorsWarning(experimentalConfig.switchedOn));
     }
     if (options.resumeSessionId !== undefined) {
-        const journalScan = await scanSessionJournalsForPlan(options.kimiHome, options.resumeSessionId, options.expectedExecutionRoot, { tolerateCancelledDefaultEnter: certifiedPrintLaunchHas(options, "print-cancels-plan") });
+        const journalScan = await scanSessionJournalsForPlan(options.kimiHome, options.resumeSessionId, options.expectedExecutionRoot, { tolerateCancelledDefaultEnter: certifiedPrintLaunchHas(options, "print-cancels-plan"), requireExactMetadata: strictLocalContext });
         if (journalScan.kind === "environment") {
             throw new RuntimeError("KIMI_SESSION_ENVIRONMENT_UNSAFE", `Saved session ${options.resumeSessionId} has an unsafe execution environment binding (${journalScan.recordType} in ${journalScan.journal}). Start a fresh local session; saved session state was not modified.`, stage, {
                 details: {

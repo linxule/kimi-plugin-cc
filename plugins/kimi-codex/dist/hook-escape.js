@@ -1,3 +1,4 @@
+import { kimiCertifiedReleaseHas } from "./kimi-releases.js";
 import { decideHookOutcomePure } from "./hooks/approval-policy.js";
 // Upstream decorates results it still delivers verbatim otherwise
 // (`agent/toolDedupe/toolDedupeService.ts`): the repeat breaker appends
@@ -5,6 +6,27 @@ import { decideHookOutcomePure } from "./hooks/approval-policy.js";
 // call (`appendReminder`, also for vetoed results — `finalizeToolResult` runs
 // the `onDidExecuteTool` hooks on every settled result).
 const REMINDER_SUFFIX = /^(?:\n\n<system-reminder>[\s\S]*?<\/system-reminder>)+$/;
+/** 2.9.0 journals can carry one text block; stream-json stringifies the same block.
+ * Mixed content or additional fields are not proof of an exact managed denial. */
+export function singleTextOutput(value) {
+    if (typeof value === "string")
+        return value;
+    if (!Array.isArray(value) || value.length !== 1)
+        return undefined;
+    const block = value[0];
+    return block?.type === "text" && typeof block.text === "string" && Object.keys(block).length === 2
+        ? block.text : undefined;
+}
+export function streamToolOutput(content) {
+    if (!content.startsWith("["))
+        return content;
+    try {
+        return singleTextOutput(JSON.parse(content)) ?? content;
+    }
+    catch {
+        return content;
+    }
+}
 /** True when `content` is the hook's denial, possibly carrying upstream's repeat-breaker decoration. */
 export function carriesDenial(content, reason) {
     if (content === reason)
@@ -45,7 +67,8 @@ export function createHookEscapeMonitor(ctx) {
                 const denied = pending.get(record.tool_call_id);
                 if (denied) {
                     pending.delete(record.tool_call_id);
-                    if (!carriesDenial(record.content, denied.reason)) {
+                    const observed = kimiCertifiedReleaseHas(ctx.kimiVersion, "text-block-result") ? streamToolOutput(record.content) : record.content;
+                    if (!carriesDenial(observed, denied.reason)) {
                         return { tool_call_id: record.tool_call_id, tool_name: denied.tool_name,
                             kind: "mismatch", content_excerpt: record.content.slice(0, 200) };
                     }

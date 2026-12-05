@@ -6,7 +6,7 @@ import { mkdir, realpath, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { createCliCancellationHandlers } from "../cli-cancellation.js";
 import { ResponseTimeoutError, runCliPromptWithBudget } from "../cli-client.js";
-import { deactivateSwarmSession, preactivateSwarmSession, requiresSwarmPreactivation, } from "../swarm-activation.js";
+import { deactivateSwarmSession, preactivateSwarmSession, requiresSwarmPreactivation, requiresWebDeactivation, } from "../swarm-activation.js";
 import { executionPlanFromPersisted, observedExecutionFields, persistedExecutionPlanFields, prepareKimiExecutionPlan, } from "../kimi-engine.js";
 import { RuntimeError } from "../errors.js";
 import { captureWorktreePatch, createEphemeralWorktree, hasBornHead, isWorkingTreeDirty, removeWorktree, resolveRepoIdentity, } from "../git.js";
@@ -512,7 +512,7 @@ writeMode, executionCwd) {
         // Its record has no activated session and never requires web cleanup.
         if (preactivationVersion) {
             const owner = await probeProcessIdentity(process.pid);
-            recovery = { schema: 1, jobId: job.job_id, ownerPid: process.pid, owner: owner.identity ?? null,
+            recovery = { schema: 1, ...(!requiresWebDeactivation(executionPlan.kimiVersion) ? { settlementOnly: true } : {}), jobId: job.job_id, ownerPid: process.pid, owner: owner.identity ?? null,
                 kimiHome: resolveKimiHome(context.env, writeMode?.spawnCwd ?? job.cwd),
                 cwd: writeMode?.spawnCwd ?? job.cwd, workspaceRoot: writeMode?.workspaceRoot ?? null,
                 launches: [], session: null, sessionDirty: false, complete: false, patchPath: null };
@@ -556,7 +556,7 @@ writeMode, executionCwd) {
                     ...activationOptions,
                     signal: activationController.signal,
                 });
-                deactivationRequired = true;
+                deactivationRequired = requiresWebDeactivation(executionPlan.kimiVersion);
                 store.updateRunningJob(job.job_id, {
                     kimi_session_id: preactivated.sessionId,
                     kimi_session_id_source: "preactivated",
@@ -651,7 +651,7 @@ writeMode, executionCwd) {
             }
         }
         warnHookEscapes(result, "swarm", context.stderr);
-        if (preactivated) {
+        if (preactivated && deactivationRequired) {
             cleanupFailure = await attemptDeactivation(preactivated, "swarm.cleanup");
         }
         if (resultError !== undefined)

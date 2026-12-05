@@ -1,3 +1,4 @@
+import { singleTextOutput, streamToolOutput } from "../../runtime/hook-escape.js";
 import { expect, test } from "bun:test";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -174,3 +175,13 @@ test("budget abort with a pending pure denial stays a timeout and carries the un
     expect(await readFile(status.stream_log_path, "utf8")).toContain('"event":"hook_escape"');
   } finally { await cleanupTestPath(data); }
 }, 10000);
+
+test("stock tool results match only a single text block, never marker prose in mixed output", () => {
+  const block = { type: "text", text: "canonical denial" };
+  expect(singleTextOutput([block])).toBe(block.text);
+  expect(streamToolOutput(JSON.stringify([block]))).toBe(block.text);
+  for (const other of [[block, block], [{ ...block, extra: true }], [{ type: "image", text: block.text }]]) {
+    expect(singleTextOutput(other)).toBeUndefined();
+    expect(streamToolOutput(JSON.stringify(other))).toBe(JSON.stringify(other));
+  }
+});

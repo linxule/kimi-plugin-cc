@@ -1,3 +1,4 @@
+import { requiresWebDeactivation } from "../../runtime/swarm-activation.js";
 import { describe, expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
@@ -99,6 +100,7 @@ async function runFault(options: { kind: FaultKind; complete?: boolean; cancelli
     }),
     executionPlanFromPersisted: () => plan,
     requiresSwarmPreactivation: () => true,
+    requiresWebDeactivation,
     preactivateSwarmSession: async () => { activationCalls += 1; throw new Error("single worker must not activate native swarm"); },
     deactivateSwarmSession: async () => { deactivationCalls += 1; throw new Error("single worker must not deactivate native swarm"); },
     runCliPromptWithBudget: async (print: PrintOptions) => {

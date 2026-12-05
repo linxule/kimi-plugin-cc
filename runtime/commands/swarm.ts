@@ -11,6 +11,7 @@ import {
   deactivateSwarmSession,
   preactivateSwarmSession,
   requiresSwarmPreactivation,
+  requiresWebDeactivation,
   type SwarmActivationOptions,
 } from "../swarm-activation.js";
 import {
@@ -662,7 +663,7 @@ async function executeSwarmJob(
     // Its record has no activated session and never requires web cleanup.
     if (preactivationVersion) {
       const owner = await probeProcessIdentity(process.pid);
-      recovery = { schema: 1, jobId: job.job_id, ownerPid: process.pid, owner: owner.identity ?? null,
+      recovery = { schema: 1, ...(!requiresWebDeactivation(executionPlan.kimiVersion) ? { settlementOnly: true as const } : {}), jobId: job.job_id, ownerPid: process.pid, owner: owner.identity ?? null,
         kimiHome: resolveKimiHome(context.env, writeMode?.spawnCwd ?? job.cwd),
         cwd: writeMode?.spawnCwd ?? job.cwd, workspaceRoot: writeMode?.workspaceRoot ?? null,
         launches: [], session: null, sessionDirty: false, complete: false, patchPath: null };
@@ -706,7 +707,7 @@ async function executeSwarmJob(
           ...activationOptions,
           signal: activationController.signal,
         });
-        deactivationRequired = true;
+        deactivationRequired = requiresWebDeactivation(executionPlan.kimiVersion);
         store.updateRunningJob(job.job_id, {
           kimi_session_id: preactivated.sessionId,
           kimi_session_id_source: "preactivated",
@@ -815,7 +816,7 @@ async function executeSwarmJob(
     }
     warnHookEscapes(result, "swarm", context.stderr);
 
-    if (preactivated) {
+    if (preactivated && deactivationRequired) {
       cleanupFailure = await attemptDeactivation(preactivated, "swarm.cleanup");
     }
     if (resultError !== undefined) throw resultError;
