@@ -6,7 +6,7 @@ import { decideHookOutcomePure } from "./hooks/approval-policy.js";
 // call (`appendReminder`, also for vetoed results — `finalizeToolResult` runs
 // the `onDidExecuteTool` hooks on every settled result).
 const REMINDER_SUFFIX = /^(?:\n\n<system-reminder>[\s\S]*?<\/system-reminder>)+$/;
-/** 2.9.0 journals can carry one text block; stream-json stringifies the same block.
+/** Stock 2.9.0 can deliver a result as one text block, which stream-json stringifies; 2.9.1 joins text-only results into a string.
  * Mixed content or additional fields are not proof of an exact managed denial. */
 export function singleTextOutput(value) {
     if (typeof value === "string")

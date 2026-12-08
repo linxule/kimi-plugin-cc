@@ -72,9 +72,9 @@ describe("kimi execution plan (>= 2.8.0 floor)", () => {
   });
 
   test("native-v2 certifies only the exact >= 2.8.0 per-operation set under the no-plan profile", async () => {
-    expect(NATIVE_V2_ANY_OPERATION_VERSIONS).toEqual(["2.8.0", "2.8.1", "2.9.0"]);
+    expect(NATIVE_V2_ANY_OPERATION_VERSIONS).toEqual(["2.8.0", "2.8.1", "2.9.0", "2.9.1"]);
     for (const operationKind of ["swarm", "swarm-write"] as const) {
-      expect(NATIVE_V2_CERTIFIED.get(operationKind)).toEqual(["2.8.0", "2.8.1", "2.9.0"]);
+      expect(NATIVE_V2_CERTIFIED.get(operationKind)).toEqual(["2.8.0", "2.8.1", "2.9.0", "2.9.1"]);
     }
     expect([...NATIVE_V2_CERTIFIED.keys()].sort()).toEqual(
       ["ask", "challenge", "pursue", "rescue", "review", "swarm", "swarm-write"],
@@ -303,7 +303,7 @@ describe("kimi execution plan (>= 2.8.0 floor)", () => {
     try {
       for (const operationKind of ["ask", "review", "challenge"] as const) {
         const plan = await prepareKimiExecutionPlan({ operationKind, cwd, env, stderr });
-        const warning = `kimi-code 2.99.0 is not certified by this plugin release; running ${operationKind} read-only with 2.9.0 mechanics.`;
+        const warning = `kimi-code 2.99.0 is not certified by this plugin release; running ${operationKind} read-only with 2.9.1 mechanics.`;
         expect(plan).toMatchObject({
           operationKind, intendedEngine: "native-v2", kimiVersion: "2.99.0",
           certification: "uncertified", safetyProfile: NATIVE_V2_SAFETY_PROFILE, warnings: [warning],

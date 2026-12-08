@@ -1172,7 +1172,7 @@ describe("Council 3.1.0 hardening regressions", () => {
       expect(suffixed).not.toContain("Read-only operations");
 
       const strictPlain = formatVersionOutOfRangeWarning(
-        { kind: "ok", version: "2.9.1", major: 2, minor: 9, patch: 1 },
+        { kind: "ok", version: "2.9.2", major: 2, minor: 9, patch: 2 },
         "3.1.0",
         ["2.8.0"],
         { KIMI_PLUGIN_CC_STRICT_VERSIONS: "1" },
@@ -1181,7 +1181,7 @@ describe("Council 3.1.0 hardening regressions", () => {
       expect(strictPlain).not.toContain("Read-only operations");
 
       const nonStrictPlain = formatVersionOutOfRangeWarning(
-        { kind: "ok", version: "2.9.1", major: 2, minor: 9, patch: 1 },
+        { kind: "ok", version: "2.9.2", major: 2, minor: 9, patch: 2 },
         "3.1.0",
         ["2.8.0"],
         {},

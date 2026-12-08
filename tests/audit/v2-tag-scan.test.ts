@@ -29,7 +29,8 @@ import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "n
 import path from "node:path";
 import { describe, expect, test } from "bun:test";
 
-import stock29Pins from "./pins-2.9.0.json" with { type: "json" };
+import stock290Pins from "./pins-2.9.0.json" with { type: "json" };
+import stock291Pins from "./pins-2.9.1.json" with { type: "json" };
 import { KIMI_V2_RELEASES, kimiVersionsWith } from "../../runtime/kimi-releases.js";
 import { PLAN_PAIR_BOOKKEEPING } from "../../runtime/native-v2-preflight.js";
 
@@ -224,7 +225,8 @@ const HASHES_2_8_0: Record<string, string> = {
 };
 
 const PINNED_HASHES: Record<string, Record<string, string>> = {
-  "2.9.0": stock29Pins,
+  "2.9.1": stock291Pins,
+  "2.9.0": stock290Pins,
   "2.8.0": HASHES_2_8_0,
   "2.8.1": {
     ...HASHES_2_8_0,
@@ -297,8 +299,12 @@ function upstreamAtLeast(major: number, minor: number): boolean {
   return versionAtLeast(upstreamVersion(), major, minor);
 }
 
-const isStock29 = SOURCE !== undefined && existsSync(SOURCE) && upstreamVersion() === "2.9.0";
-const lifecyclePath = (version: string) => version === "2.9.0"
+/** Stock 2.9 moved session lifecycle, trust and MCP config under `project/` and provider errors under `provider-catalog/`. */
+const stock29Layout = (version: string) => versionAtLeast(version, 2, 9);
+/** Tags audited with the hidden provider-level retry for invalid tool arguments; later tags settle them as failed results. */
+const INVALID_ARGUMENT_RETRY: ReadonlySet<string> = new Set(["2.8.0", "2.8.1", "2.9.0"]);
+const isStock29 = SOURCE !== undefined && existsSync(SOURCE) && stock29Layout(upstreamVersion());
+const lifecyclePath = (version: string) => stock29Layout(version)
   ? `${CORE}/project/sessionLifecycle/sessionLifecycleService.ts`
   : `${CORE}/workspace/sessionLifecycle/sessionLifecycleService.ts`;
 const trustModule = isStock29 ? "project/projectTrust" : "workspace/workspaceTrust";
@@ -325,7 +331,7 @@ suite("native-v2 tag scan (>= 2.8.0 floor): the no-plan construction holds at th
     expect(server).toContain("await this.klient.session(params.sessionId).close()");
     expect(read(`${CORE}/features/swarm/agent/swarm.ts`)).toContain("SWARM_MODE_ENV = 'KIMI_CODE_SWARM'");
     expect(read(`${CORE}/session/workspaceContext/workspaceRoots.ts`)).toContain("session.environmentCwd ?? projectRoot ?? session.cwd");
-    expect(read(lifecyclePath("2.9.0"))).toContain("const primary = this.projectContext.meta.root");
+    expect(read(lifecyclePath(upstreamVersion()))).toContain("const primary = this.projectContext.meta.root");
     expect(read(`${CORE}/app/project/fileProjectPersistence.ts`)).toContain("root: normalizeDir(entry.root)");
   });
 
@@ -655,6 +661,29 @@ suite("native-v2 tag scan (>= 2.8.0 floor): the no-plan construction holds at th
     const gate = check.indexOf("    if (plan === null) return undefined;\n\n    if (toolName === 'Write' || toolName === 'Edit') {");
     expect(gate).toBeGreaterThan(-1);
     expect(check.indexOf("if (target !== undefined && (await this.writesOnlyPlanFile(context, target))) {")).toBeGreaterThan(gate);
+  });
+
+  if (isStock29 && !INVALID_ARGUMENT_RETRY.has(upstreamVersion())) test("a malformed tool call fails on its own call ID at parse, before PreToolUse or execution", () => {
+    const normalize = read(`${CORE_RUNTIME}/llm/tool-arguments.ts`);
+    expect(normalize).toContain("if (isPlainObject(parsed)) return call;");
+    expect(normalize.match(/return \{\n\s+\.\.\.call,\n\s+arguments: '\{\}',\n\s+argumentsError: formatToolArgumentsIssue\(/g)?.length, "malformed JSON and non-object branches keep the call ID").toBe(2);
+    const settle = read(`${CORE_RUNTIME}/llm/policy/settle.ts`);
+    expect(settle).toContain("onEvent?.({ type: 'llm.delta.tool_call_end', index, toolCall: normalizeCompletedToolCall(toolCall) });");
+    expect(settle).toContain("toolCalls: settled.toolCalls.map(normalizeCompletedToolCall),");
+    const executor = read(`${CORE_RUNTIME}/tool/tool-executor.ts`);
+    orderedIndexes(executor, [
+      "this.enter('parse');",
+      "if (this.call.argumentsError !== undefined) {",
+      "throw new ToolStop(rejected(\n          'parse',",
+      "const parsed = parseToolCallArguments(this.call.arguments);",
+      "this.decide('validate'",
+      "this.decide('starting'",
+      "await tool.execute(toolContext)",
+    ], "argument errors stop before every hook and execution");
+    orderedIndexes(executor, ["private async prepare(", "this.validateArgs(tool);", "this.enter('resolve');"], "schema validation before resolve");
+    const service = read(`${CORE}/agent/toolExecutor/toolExecutorService.ts`);
+    orderedIndexes(service, ["new ToolResultEvent({", "toolCallId: event.call.id,", "output: result?.output ?? this.finalContent(event),"], "result keeps the call ID");
+    expect(service).toContain("return content.map((part) => part.type === 'text' ? part.text : '').join('');");
   });
 
   test("the tower and MCP journal records the resume scan names fold as it assumes", () => {
@@ -1165,8 +1194,13 @@ boundedSwarmSuite("exact bounded-swarm source premises (>= 2.8.0)", () => {
     expect(settle).toContain("return aborted();");
     expect(settle).toContain("export async function runAttempt(");
     const retryBranch = policy.slice(retryIndex, policy.indexOf("attempt += 1;", retryIndex));
-    expect(retryBranch).toContain("const invalidToolArguments = result.error.kind === 'invalid_tool_arguments';");
-    expect(retryBranch).toContain("const delayMs = invalidToolArguments && policy.retry?.infiniteRetry !== true\n        ? 0");
+    if (INVALID_ARGUMENT_RETRY.has(upstreamVersion())) {
+      expect(retryBranch).toContain("const invalidToolArguments = result.error.kind === 'invalid_tool_arguments';");
+      expect(retryBranch).toContain("const delayMs = invalidToolArguments && policy.retry?.infiniteRetry !== true\n        ? 0");
+    } else {
+      expect(policy).not.toContain("invalid_tool_arguments");
+      expect(retryBranch).toContain("const delayMs = readRetryAfterMs(result.error) ?? retryBackoffDelay(attempt - 1);");
+    }
     expect(retryBranch).toContain("if (!(await delay(delayMs, signal)))");
     expect(policy.slice(settled, retryIndex)).not.toContain("attempt += 1;");
     expect(read(`${CORE_RUNTIME}/llm/policy/credentials.ts`)).toContain(
@@ -1271,7 +1305,7 @@ function sliceBetween(source: string, start: string, end: string): string {
 
 // SHA-256 of each audited `taskWaitTool.ts` for certified rows (>= 2.8.0 floor).
 const WAIT_FOR_TOOL_SOURCES: Readonly<Record<string, readonly string[]>> = {
-  "fe8f52c55eb080e9e9b4cef218c527c4199da58d099148b9daba1832db0e3cca": ["2.9.0"],
+  "fe8f52c55eb080e9e9b4cef218c527c4199da58d099148b9daba1832db0e3cca": ["2.9.0", "2.9.1"],
   "2b6c62a2fc611c6bf27f998d76d3de98f072dde83e91e1fb4ea09fd9aa42dc35": ["2.8.0", "2.8.1"],
 };
 
@@ -1293,7 +1327,7 @@ releaseRowSuite("per-release premises of the scope, flag and print relaxations (
       const service = gitShow(v, `${CORE}/app/flag/flagService.ts`);
       expect(service).toContain("export const MASTER_ENV = 'KIMI_CODE_EXPERIMENTAL_FLAG';");
       const explain = service.slice(service.indexOf("explain(id: FlagId)"));
-      orderedIndexes(explain, v === "2.9.0" ? [
+      orderedIndexes(explain, stock29Layout(v) ? [
         "const envOverride = parseBooleanEnv(this.bootstrap.getEnv(def.env));", "if (envOverride !== undefined)", "enabled: envOverride", "if (stage === 'ga')", "enabled: configValue",
       ] : [
         "const override = parseBooleanEnv(this.bootstrap.getEnv(def.env));",
@@ -1301,7 +1335,7 @@ releaseRowSuite("per-release premises of the scope, flag and print relaxations (
         "if (configValue !== undefined) return this.state(def, configValue, 'config', configValue);",
         "if (parseBooleanEnv(this.bootstrap.getEnv(MASTER_ENV)) === true) {",
       ], `${v} flagService.explain`);
-      expect(service).toContain(v === "2.9.0" ? "return this.evaluate(def, def.stages[this.surface] ?? 'experimental').enabled;" : "return this.explain(id)?.enabled ?? false;");
+      expect(service).toContain(stock29Layout(v) ? "return this.evaluate(def, def.stages[this.surface] ?? 'experimental').enabled;" : "return this.explain(id)?.enabled ?? false;");
 
       const env = gitShow(v, `${CORE}/_base/utils/env.ts`);
       const falseSet = /const FALSE_BOOLEAN_ENV_VALUES = new Set\(\[([^\]]*)\]\);/.exec(env)?.[1];
@@ -1317,7 +1351,7 @@ releaseRowSuite("per-release premises of the scope, flag and print relaxations (
       ], `${v} parseBooleanEnv`);
 
       const tower = gitShow(v, `${CORE}/features/tower/flag.ts`);
-      expect(v === "2.9.0" ? gitShow(v, `${CORE}/features/tower/tower.ts`) : tower).toContain("export const TOWER_FLAG_ENV = 'KIMI_CODE_EXPERIMENTAL_TOWER';");
+      expect(stock29Layout(v) ? gitShow(v, `${CORE}/features/tower/tower.ts`) : tower).toContain("export const TOWER_FLAG_ENV = 'KIMI_CODE_EXPERIMENTAL_TOWER';");
       expect(tower).toContain("env: TOWER_FLAG_ENV,");
 
       const listed = execFileSync("git", ["-C", SOURCE!, "ls-tree", "--name-only", releaseTag(v), "--", `${CORE}/session/subagent/flag.ts`], {

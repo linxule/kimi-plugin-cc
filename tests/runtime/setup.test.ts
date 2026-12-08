@@ -948,7 +948,7 @@ describe("setup managed-block installer", () => {
     for (const [version, expectedLine] of [
       ["0.99.0", "OLDER than the supported floor (2.8.0)"],
       ["2.7.3", "OLDER than the supported floor (2.8.0)"],
-      ["2.9.1", "Read-only operations (ask, review, challenge) run on it with a warning"],
+      ["2.9.2", "Read-only operations (ask, review, challenge) run on it with a warning"],
     ] as const) {
       const { env, configPath } = await makeCase(`rolling-window-warn-${version.replaceAll(".", "-")}`);
       const kimiBin = path.join(path.dirname(configPath), `kimi-${version}`);
@@ -1005,7 +1005,7 @@ describe("setup managed-block installer", () => {
         { major: 2, minor: 6, patch: 0, version: "2.6.0" },
         { major: 2, minor: 7, patch: 3, version: "2.7.3" },
         { major: 2, minor: 8, patch: 2, version: "2.8.2" },
-        { major: 2, minor: 9, patch: 1, version: "2.9.1" },
+        { major: 2, minor: 9, patch: 2, version: "2.9.2" },
         { major: 2, minor: 8, patch: 0, version: "2.8.0-rc.1" },
         { major: 2, minor: 8, patch: 0, version: "2.8.0+unreviewed" },
         { major: 2, minor: 8, patch: 1, version: "2.8.0" },

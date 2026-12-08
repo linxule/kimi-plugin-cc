@@ -2,6 +2,15 @@
 
 Release notes for notable plugin changes. Published tags and GitHub Releases never change.
 
+## 3.1.5 — 2026-12-08
+
+Stock Kimi Code 2.9.1 now runs all seven operations. Exact 2.8.0, 2.8.1 and 2.9.0 remain supported.
+
+- Kimi 2.9.1 no longer retries tool calls with invalid arguments behind the scenes. Each one now fails with an error result on its own call ID and never executes. Malformed JSON and non-object payloads stop before the PreToolUse hook runs. A valid object that fails its tool schema is still checked by the hook first. A job's stream can therefore show these failed calls. When the plugin's policy would have denied the same call, the job can also record a `mismatch` hook-escape for it. Hook-escape records are detection evidence only and never fail a job.
+- Unlisted 2.9.x releases borrow 2.9.1 mechanics for read-only operations. Explicit managed-binary installs select 2.9.1. Existing Kimi installations are not upgraded. A host reporting a stale managed hook needs its normal hook setup refreshed.
+
+[Exact-version certification and evidence](docs/upstream-2.9.1-certification.md).
+
 ## 3.1.4 — 2026-12-05
 
 Stock Kimi Code 2.9.0 now runs ask, review, challenge, rescue, pursue, swarm and swarm-write. Exact 2.8.0 and 2.8.1 remain supported. No upstream fork or new host service is required.
