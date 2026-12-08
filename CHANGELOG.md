@@ -2,6 +2,13 @@
 
 Release notes for notable plugin changes. Published tags and GitHub Releases never change.
 
+## 3.1.6 — 2026-12-08
+
+Fixes a setup crash. Kimi Code certification is unchanged: exact 2.8.0, 2.8.1, 2.9.0 and 2.9.1 run all seven operations.
+
+- `setup` tests the staged safety hook before installing it. If that hook exited before reading its test input, setup could crash with `EPIPE` instead of reporting a failed hook check. It now reports the hook's exit code. The working hook and config were never replaced in either case.
+- The MCP write-cancellation test now prints the cancel response when it fails, so its intermittent CI failure can be diagnosed.
+
 ## 3.1.5 — 2026-12-08
 
 Stock Kimi Code 2.9.1 now runs all seven operations. Exact 2.8.0, 2.8.1 and 2.9.0 remain supported.

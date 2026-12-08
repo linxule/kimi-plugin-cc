@@ -1311,6 +1311,9 @@ function spawnProbe(
       }
     });
 
+    // A hook that exits before reading closes the pipe; the write then fails
+    // asynchronously with EPIPE. The close handler reports the exit code.
+    child.stdin?.on("error", () => {});
     try {
       child.stdin?.write(payload);
       child.stdin?.end();

@@ -26,7 +26,7 @@ describe("MCP write-operation cancellation cleanup", () => {
           name: "kimi_job",
           arguments: { action: "cancel", job_id: jobId },
         });
-        expect(cancelled.isError).toBe(false);
+        expect(cancelled.isError, `${operation} cancel: ${JSON.stringify(cancelled.structuredContent ?? cancelled.content)}`).toBe(false);
         const result = await client.request("tools/call", {
           name: "kimi_job",
           arguments: { action: "result", job_id: jobId },
