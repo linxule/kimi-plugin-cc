@@ -495,7 +495,7 @@ describe("ask background", () => {
 
     // Keep the Kimi plan valid so dispatch reaches the background-worker seam,
     // then use an executable that exits immediately as the configured Node
-    // launcher. The parent records worker-spawned and its close listener owns
+    // launcher. The job is still queued, so the parent's close listener owns
     // the early-exit classification.
     const env = makeMockEnv(pluginDataRoot, "ask-success");
     env.KIMI_PLUGIN_CC_NODE_BIN = "/usr/bin/false";
@@ -518,6 +518,34 @@ describe("ask background", () => {
       // to launch kimi (setup failure) or from the early-exit close listener.
       expect(terminal.status).toBe("failed");
     } finally {
+      await cleanupTestPath(pluginDataRoot);
+      await cleanupTestPath(repoRoot);
+    }
+  });
+  test("the parent records the worker PID but never writes phase, so it cannot move a running worker backwards", async () => {
+    const pluginDataRoot = await createTestPluginDataRoot("ask-background-no-parent-phase");
+    const repoRoot = await createGitRepoFixture("ask-background-no-parent-phase-repo");
+    // A stand-in worker that lives but never advances the phase: whatever
+    // phase the row holds after launch was written by the parent.
+    const idleWorker = path.join(pluginDataRoot, "idle-worker.sh");
+    await writeFile(idleWorker, "#!/bin/sh\nexec sleep 30\n", { mode: 0o755 });
+    const env = makeMockEnv(pluginDataRoot, "ask-success");
+    env.KIMI_PLUGIN_CC_NODE_BIN = idleWorker;
+    let workerPid: number | null = null;
+    try {
+      const jobId = parseStartedJobId(await runAsk(["--background", "Phase", "ownership"], makeContext(repoRoot, env)));
+      const store = new JobStore(resolvePluginPaths(env));
+      try {
+        const job = store.getJob(jobId)!;
+        workerPid = job.pid;
+        expect(job.status).toBe("running");
+        expect(job.pid).toBeGreaterThan(0);
+        expect(job.phase).toBe("queued");
+      } finally {
+        store.close();
+      }
+    } finally {
+      if (workerPid) try { process.kill(workerPid, "SIGKILL"); } catch {}
       await cleanupTestPath(pluginDataRoot);
       await cleanupTestPath(repoRoot);
     }

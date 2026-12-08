@@ -14,7 +14,8 @@ export async function runCancel(argv, context) {
     const repoIdentity = await resolveRepoIdentity(context.cwd);
     const store = new JobStore(paths);
     try {
-        const isMcpCancel = context.mcpCompanionIdentity !== undefined || context.mcpKimiIdentity !== undefined;
+        const isMcpCancel = context.mcpCompanionIdentity !== undefined || context.mcpKimiIdentity !== undefined ||
+            context.bindMcpKimiIdentity !== undefined;
         await sweepStaleJobs(store, paths, isMcpCancel ? { repoId: repoIdentity.repoId, workspaceCwd: context.cwd } : undefined);
         const job = parsed.jobId
             ? store.getJob(parsed.jobId)
@@ -34,8 +35,13 @@ export async function runCancel(argv, context) {
                 message: "cancel is a no-op for terminal jobs.",
             }, null, 2)}\n`;
         }
+        // Bound against this row: a Kimi PID published after an earlier MCP
+        // snapshot would otherwise meet that snapshot's null identity and refuse.
+        const mcpKimiIdentity = context.bindMcpKimiIdentity
+            ? await context.bindMcpKimiIdentity(store, job)
+            : context.mcpKimiIdentity;
         if (store.getMcpTask(job.job_id) &&
-            (context.mcpCompanionIdentity === undefined || context.mcpKimiIdentity === undefined)) {
+            (context.mcpCompanionIdentity === undefined || mcpKimiIdentity === undefined)) {
             throw new RuntimeError("MCP_CANCEL_REQUIRES_BINDING", `MCP job ${job.job_id} requires MCP job-control cancellation with recorded identities; use tasks/cancel or kimi_job (action: "cancel").`, "mcp.cancel");
         }
         const settleStoppedSwarm = async () => {
@@ -60,7 +66,7 @@ export async function runCancel(argv, context) {
                             throw new RuntimeError("MCP_PROCESS_IDENTITY_MISMATCH", "The MCP task does not identify this swarm's recorded owner.", "cancel.settlement");
                         }
                         // Validate the captured worker against the durable identities even when the owner is gone.
-                        const boundKimi = context.mcpKimiIdentity;
+                        const boundKimi = mcpKimiIdentity;
                         if (!boundKimi && current.launches.some(launch => launch.kind === "print" && !launch.quiescent && launch.identities.length > 0)) {
                             throw new RuntimeError("CANCEL_NOT_SUPPORTED", "The MCP task has no captured identity for the unsettled print process.", "cancel.settlement");
                         }
@@ -117,7 +123,7 @@ export async function runCancel(argv, context) {
             }, null, 2)}\n`;
         }
         await assertMcpCompanionIdentity(job, context.mcpCompanionIdentity);
-        await assertMcpKimiIdentity(job, context.mcpKimiIdentity);
+        await assertMcpKimiIdentity(job, mcpKimiIdentity);
         if (recovery)
             await assertMcpCompanionIdentity(job, recovery.owner);
         // The live swarm owner owns child teardown, including web phases after print exit.
@@ -133,7 +139,7 @@ export async function runCancel(argv, context) {
             }, null, 2)}\n`;
         }
         const companionMatches = await assertMcpCompanionIdentity(job, recovery ? recovery.owner : context.mcpCompanionIdentity, true);
-        const kimiMatches = await assertMcpKimiIdentity(job, context.mcpKimiIdentity, true);
+        const kimiMatches = await assertMcpKimiIdentity(job, mcpKimiIdentity, true);
         if (companionMatches || kimiMatches) {
             signalJobProcesses(job, "SIGKILL", { companion: companionMatches, kimi: !recovery && kimiMatches });
         }

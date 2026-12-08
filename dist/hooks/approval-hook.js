@@ -307,11 +307,15 @@ var STOCK_29 = Object.freeze([
   "local-environment",
   "bounded-swarm"
 ]);
+var STOCK_291 = Object.freeze([
+  ...STOCK_29,
+  "parse-rejects-invalid-arguments"
+]);
 var KIMI_V2_RELEASES = Object.freeze([
   { version: "2.8.0", commit: "46d9085f", scope: "all", capabilities: BASELINE },
   { version: "2.8.1", commit: "62402f17", scope: "all", capabilities: BASELINE },
   { version: "2.9.0", commit: "914549ff", scope: "all", capabilities: STOCK_29 },
-  { version: "2.9.1", commit: "7216a4ce", scope: "all", capabilities: STOCK_29 }
+  { version: "2.9.1", commit: "7216a4ce", scope: "all", capabilities: STOCK_291 }
 ]);
 var BORROWABLE_CAPABILITIES = new Set([
   "local-environment",

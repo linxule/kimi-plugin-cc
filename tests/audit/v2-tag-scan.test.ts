@@ -667,6 +667,12 @@ suite("native-v2 tag scan (>= 2.8.0 floor): the no-plan construction holds at th
     const normalize = read(`${CORE_RUNTIME}/llm/tool-arguments.ts`);
     expect(normalize).toContain("if (isPlainObject(parsed)) return call;");
     expect(normalize.match(/return \{\n\s+\.\.\.call,\n\s+arguments: '\{\}',\n\s+argumentsError: formatToolArgumentsIssue\(/g)?.length, "malformed JSON and non-object branches keep the call ID").toBe(2);
+    // The hook-escape monitor's parse-rejects-invalid-arguments recognition keys on these exact texts.
+    expect(normalize).toContain("argumentsError: formatToolArgumentsIssue(`Tool arguments are not valid JSON: ${reason}`, raw),");
+    expect(normalize).toContain("argumentsError: formatToolArgumentsIssue('Tool arguments must be a JSON object.', raw),");
+    const args = read(`${CORE_RUNTIME}/tool/args.ts`);
+    expect(args).toContain("return `${issue}\\n\\nReceived arguments:\\n${formatToolArgumentsExcerpt(received)}`;");
+    expect(args).toContain("return `Invalid args for tool \"${toolName}\": ${issue}\\n\\nUpdate the arguments and call the tool again.`;");
     const settle = read(`${CORE_RUNTIME}/llm/policy/settle.ts`);
     expect(settle).toContain("onEvent?.({ type: 'llm.delta.tool_call_end', index, toolCall: normalizeCompletedToolCall(toolCall) });");
     expect(settle).toContain("toolCalls: settled.toolCalls.map(normalizeCompletedToolCall),");

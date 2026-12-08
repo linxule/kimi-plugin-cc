@@ -33,12 +33,29 @@ export function carriesDenial(content, reason) {
         return true;
     return content.startsWith(reason) && REMINDER_SUFFIX.test(content.slice(reason.length));
 }
+/** Upstream's parse-stage rejection of a call streamed as `{}`
+ * (`invalidToolArgsMessage` over `formatToolArgumentsIssue`), optionally with
+ * repeat-breaker decoration. Such a call never reached the hook or execution. */
+export function isParseRejection(content, toolName) {
+    const prefix = `Invalid args for tool "${toolName}": Tool arguments `;
+    if (!content.startsWith(prefix))
+        return false;
+    const rest = content.slice(prefix.length);
+    const end = "\n\nUpdate the arguments and call the tool again.";
+    const cut = rest.lastIndexOf(end);
+    if (cut === -1)
+        return false;
+    const tail = rest.slice(cut + end.length);
+    return /^(?:are not valid JSON: [\s\S]*?|must be a JSON object\.)\n\nReceived arguments:\n/.test(rest)
+        && (tail === "" || REMINDER_SUFFIX.test(tail));
+}
 /** Detection evidence, never enforcement. Results arrive after a tool may have
  * executed, and the stream carries no outcome field: a result other than the
  * managed denial is also what upstream emits for calls it rejected BEFORE the
  * hook ran or what a coexisting hook emits when it blocks first. */
 export function createHookEscapeMonitor(ctx) {
     const pending = new Map();
+    const parseRejects = kimiCertifiedReleaseHas(ctx.kimiVersion, "parse-rejects-invalid-arguments");
     return {
         observe(record) {
             if (!ctx.commandLabel)
@@ -59,7 +76,8 @@ export function createHookEscapeMonitor(ctx) {
                         tool_input: args, tool_call_id: call.id, cwd: ctx.cwd,
                     }, ctx);
                     if (!("evaluator" in result) && result.decision === "deny") {
-                        pending.set(call.id, { reason: result.reason, tool_name: call.function.name });
+                        pending.set(call.id, { reason: result.reason, tool_name: call.function.name,
+                            emptyArgs: call.function.arguments === "{}" });
                     }
                 }
             }
@@ -68,7 +86,8 @@ export function createHookEscapeMonitor(ctx) {
                 if (denied) {
                     pending.delete(record.tool_call_id);
                     const observed = kimiCertifiedReleaseHas(ctx.kimiVersion, "text-block-result") ? streamToolOutput(record.content) : record.content;
-                    if (!carriesDenial(observed, denied.reason)) {
+                    const parseRejected = parseRejects && denied.emptyArgs && isParseRejection(observed, denied.tool_name);
+                    if (!parseRejected && !carriesDenial(observed, denied.reason)) {
                         return { tool_call_id: record.tool_call_id, tool_name: denied.tool_name,
                             kind: "mismatch", content_excerpt: record.content.slice(0, 200) };
                     }

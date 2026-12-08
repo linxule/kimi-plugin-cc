@@ -331,4 +331,91 @@ describe("MCP cancellation and process lifetime", () => {
       await fixture.cleanup();
     }
   }, 60_000);
+  test("cancel binds the Kimi identity against the row it signals, not an earlier snapshot taken before the PID was published", async () => {
+    const fixture = await createMcpFixture("mcp-cancel-row-bound-kimi", { delayMs: "30000" });
+    let client: McpClient | undefined;
+    let store: JobStore | undefined;
+    let jobId = "";
+    let terminal = false;
+    try {
+      client = await McpClient.legacy(fixture);
+      const started = await client.request("tools/call", {
+        name: "kimi_read",
+        arguments: { workspace: fixture.repo, mode: "ask", prompt: "Bind identity at signal time", wait: false },
+      });
+      jobId = started.structuredContent.job_id;
+      store = new JobStore(resolvePluginPaths(fixture.env));
+      for (let attempt = 0; attempt < 40; attempt += 1) {
+        if (store.getJob(jobId)!.kimi_pid !== null && store.getMcpTask(jobId)!.companion_identity !== null) break;
+        if (attempt === 39) throw new Error("Kimi PID was not published");
+        await Bun.sleep(100);
+      }
+      const companion = JSON.parse(store.getMcpTask(jobId)!.companion_identity!) as ProcessIdentity;
+      const context = { cwd: fixture.repo, env: fixture.env, stdout: process.stdout, stderr: process.stderr,
+        mcpCompanionIdentity: companion, mcpKimiIdentity: null };
+      // A snapshot taken before the Kimi PID existed carries a null identity: alone it must refuse.
+      await expect(runCancel([jobId], context)).rejects.toMatchObject({ code: "CANCEL_NOT_SUPPORTED" });
+      expect(store.getJob(jobId)?.status).toBe("running");
+      const output = await runCancel([jobId], { ...context,
+        bindMcpKimiIdentity: async (_store, row) => row.kimi_pid === null ? null : (await readProcessIdentity(row.kimi_pid)) ?? null });
+      expect(JSON.parse(output).status).toBe("cancelled");
+      expect(store.getJob(jobId)?.status).toBe("cancelled");
+      terminal = true;
+    } finally {
+      if (client && jobId && !terminal) {
+        try {
+          await client.request("tools/call", { name: "kimi_job", arguments: { action: "cancel", job_id: jobId } });
+        } catch {}
+      }
+      store?.close();
+      if (client) await client.close();
+      await fixture.cleanup();
+    }
+  }, 60_000);
+  test("MCP cancel does not adopt a Kimi PID whose process differs from the identity the job recorded at launch", async () => {
+    const fixture = await createMcpFixture("mcp-cancel-recorded-kimi", { delayMs: "30000" });
+    let client: McpClient | undefined;
+    let store: JobStore | undefined;
+    let jobId = "";
+    let recorded: string | null = null;
+    let terminal = false;
+    try {
+      client = await McpClient.legacy(fixture);
+      const started = await client.request("tools/call", {
+        name: "kimi_read",
+        arguments: { workspace: fixture.repo, mode: "ask", prompt: "Compare recorded identity", wait: false },
+      });
+      jobId = started.structuredContent.job_id;
+      store = new JobStore(resolvePluginPaths(fixture.env));
+      for (let attempt = 0; attempt < 40; attempt += 1) {
+        recorded = store.getJob(jobId)!.kimi_identity ?? null;
+        if (recorded !== null) break;
+        if (attempt === 39) throw new Error("Kimi spawn identity was not recorded");
+        await Bun.sleep(100);
+      }
+      // The task has not bound Kimi yet; the job's launch record names a different process.
+      store.updateMcpTask(jobId, { kimi_identity: null });
+      store.updateRunningJob(jobId, { kimi_identity: JSON.stringify({ ...JSON.parse(recorded!), startToken: "other-process" }) });
+      const refused = await client.request("tools/call", { name: "kimi_job", arguments: { action: "cancel", job_id: jobId } });
+      expect(refused.isError).toBe(true);
+      expect(refused.structuredContent.error.code).toBe("CANCEL_NOT_SUPPORTED");
+      expect(store.getMcpTask(jobId)!.kimi_identity).toBeNull();
+      expect(store.getJob(jobId)?.status).toBe("running");
+
+      store.updateRunningJob(jobId, { kimi_identity: recorded });
+      const cancelled = await client.request("tools/call", { name: "kimi_job", arguments: { action: "cancel", job_id: jobId } });
+      expect(cancelled.structuredContent.cancellation.status).toBe("cancelled");
+      terminal = true;
+    } finally {
+      if (store && jobId && recorded && !terminal) store.updateRunningJob(jobId, { kimi_identity: recorded });
+      if (client && jobId && !terminal) {
+        try {
+          await client.request("tools/call", { name: "kimi_job", arguments: { action: "cancel", job_id: jobId } });
+        } catch {}
+      }
+      store?.close();
+      if (client) await client.close();
+      await fixture.cleanup();
+    }
+  }, 60_000);
 });

@@ -13,7 +13,7 @@ Five commits. Two scoped source surfaces changed: the tool executor and the loop
 - **Journal records.** `tool.call` records gain the optional `argumentsError` and `passthrough` fields. The resume plan-taint scan keys only on plan-record prefixes.
 - **Other changes.** OpenAI-compatible passthrough fields now persist across follow-up requests. Tool parameter schemas without a `type` are normalized to an object. The hook still receives the parsed call arguments.
 
-No new execution route or hook bypass. A malformed call can now appear in the stream as a failed result. Under a read-only label, the escape monitor may record it as a `mismatch`. That record is detection evidence and never fails a job.
+No new execution route or hook bypass. A malformed call can now appear in the stream as a failed result. Plugin 3.1.5 and 3.1.6 record it as a hook-escape `mismatch` under a read-only label (detection evidence only). From 3.1.7 the `parse-rejects-invalid-arguments` capability recognizes the rejection of a call streamed as `{}`, proven by an exact-binary control: the stream shows `"arguments":"{}"` and carries no `argumentsError` field.
 
 ## Evidence
 

@@ -50,7 +50,13 @@ export type KimiReleaseCapability =
    * A fresh `kimi -p` cancels a create-time `default_plan_mode` enter before
    * any turn (run-v2-print.ts), and the plan fold is linear enter→cancel.
    */
-  | "print-cancels-plan";
+  | "print-cancels-plan"
+  /**
+   * Malformed or non-object tool arguments stream as `{}` and fail at the
+   * executor's parse stage, before the PreToolUse hook, with upstream's
+   * invalid-arguments text (`llm/tool-arguments.ts`, `tool/args.ts`).
+   */
+  | "parse-rejects-invalid-arguments";
 
 export interface KimiRelease {
   readonly version: string;
@@ -81,12 +87,17 @@ const STOCK_29: readonly KimiReleaseCapability[] = Object.freeze([
   "bounded-swarm",
 ]);
 
+const STOCK_291: readonly KimiReleaseCapability[] = Object.freeze([
+  ...STOCK_29,
+  "parse-rejects-invalid-arguments",
+]);
+
 /** Ascending. Order is visible in error messages and in the exported version arrays. */
 export const KIMI_V2_RELEASES: readonly KimiRelease[] = Object.freeze([
   { version: "2.8.0", commit: "46d9085f", scope: "all", capabilities: BASELINE },
   { version: "2.8.1", commit: "62402f17", scope: "all", capabilities: BASELINE },
   { version: "2.9.0", commit: "914549ff", scope: "all", capabilities: STOCK_29 },
-  { version: "2.9.1", commit: "7216a4ce", scope: "all", capabilities: STOCK_29 },
+  { version: "2.9.1", commit: "7216a4ce", scope: "all", capabilities: STOCK_291 },
 ] satisfies KimiRelease[]);
 
 /** Which row's engine mechanics apply to a version, and whether that version is the row itself. */

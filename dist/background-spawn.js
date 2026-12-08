@@ -110,7 +110,6 @@ export async function startBackgroundJob(job, prompt, context, paths, options) {
         store.updateRunningJob(job.job_id, {
             pid: child.pid ?? null,
             ...(companionIdentity ? { companion_identity: companionIdentity } : {}),
-            phase: "worker-spawned",
         });
     }
     finally {
@@ -130,7 +129,9 @@ export async function startBackgroundJob(job, prompt, context, paths, options) {
 }
 async function markEarlyExit(paths, jobId, classified, failedSummary) {
     await persistBackgroundFailure(paths, jobId, classified, failedSummary, "early-exit", (current) => {
-        // Only mark failure if the worker exited before advancing past the spawn phase.
+        // Only mark failure if the worker exited before advancing the phase. The
+        // parent records the worker's PID but never writes phase: the worker may
+        // already have advanced it, and a parent write would move it backwards.
         // Once the worker reaches worker-running or turn-running, the child owns the
         // job state and the parent's close listener must not race with it.
         return current.phase === "worker-spawned" || current.phase === "queued";

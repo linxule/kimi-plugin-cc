@@ -32,4 +32,9 @@ export interface CommandContext {
   mcpJobId?: string;
   mcpCompanionIdentity?: import("./process-tree.js").ProcessIdentity | null;
   mcpKimiIdentity?: import("./process-tree.js").ProcessIdentity | null;
+  /** When set, cancel binds the Kimi identity against the exact job row it validates and signals. */
+  bindMcpKimiIdentity?: (
+    store: import("./job-store.js").JobStore,
+    job: import("./job-store.js").JobRecord,
+  ) => Promise<import("./process-tree.js").ProcessIdentity | null>;
 }

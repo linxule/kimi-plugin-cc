@@ -28,6 +28,7 @@ const EXPECTED: Record<KimiReleaseCapability, string[]> = {
   "bounded-swarm": ["2.8.0", "2.8.1", "2.9.0", "2.9.1"],
   "web-json-ready": ["2.8.0", "2.8.1"],
   "print-cancels-plan": ["2.8.0", "2.8.1", "2.9.0", "2.9.1"],
+  "parse-rejects-invalid-arguments": ["2.9.1"],
 };
 
 describe("kimi-releases table (>= 2.8.0 floor)", () => {

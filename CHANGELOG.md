@@ -2,6 +2,17 @@
 
 Release notes for notable plugin changes. Published tags and GitHub Releases never change.
 
+## 3.1.7 — 2026-12-08
+
+Fixes two races and a false safety notice. Kimi Code certification is unchanged: exact 2.8.0, 2.8.1, 2.9.0 and 2.9.1 run all seven operations.
+
+- MCP `cancel` right after a `wait: false` launch could fail with `CANCEL_NOT_SUPPORTED` when Kimi started between cancel's first look at the job and its signal. Cancel now binds Kimi's process identity against the job record it signals. PID-only cancellation is still refused, and a PID whose current process differs from the Kimi identity the job recorded at launch is no longer adopted. An injected delay reproduces the failure mode of the intermittent `mcp-write-cleanup` CI failure; the CI logs do not record which error those runs hit.
+- A background `ask` or `rescue` could show phase `worker-spawned` for a turn already running, and a later abrupt worker exit was then misreported as `*_WORKER_EXITED_EARLY`. The launching process now records only the worker's PID and leaves the phase to the worker.
+- On Kimi Code 2.9.1, a malformed tool call under a read-only operation was reported as a hook-escape `mismatch`. Upstream rewrites malformed arguments to `{}` and rejects the call before the hook and before execution. The new `parse-rejects-invalid-arguments` capability recognizes that rejection. Any other result still records `mismatch`.
+- `AGENTS.md` no longer lists certified versions, so certifying a release no longer grows the contract sheet.
+
+The bundled safety hook changed. After updating, run `setup` (or `kimi_setup` `install`) once on each host.
+
 ## 3.1.6 — 2026-12-08
 
 Fixes a setup crash. Kimi Code certification is unchanged: exact 2.8.0, 2.8.1, 2.9.0 and 2.9.1 run all seven operations.

@@ -6,7 +6,8 @@ export interface HookEscape {
   tool_call_id: string;
   tool_name: string;
   /** `mismatch`: the result was not the managed hook's denial — hook drift, a pre-hook
-   * upstream rejection, or another hook/policy that blocked first with its own text.
+   * upstream rejection other than a recognized parse rejection, or another
+   * hook/policy that blocked first with its own text.
    * `unresolved`: the run settled before any result for the denied call arrived. */
   kind: "mismatch" | "unresolved";
   content_excerpt?: string;
@@ -41,6 +42,21 @@ export function carriesDenial(content: string, reason: string): boolean {
   return content.startsWith(reason) && REMINDER_SUFFIX.test(content.slice(reason.length));
 }
 
+/** Upstream's parse-stage rejection of a call streamed as `{}`
+ * (`invalidToolArgsMessage` over `formatToolArgumentsIssue`), optionally with
+ * repeat-breaker decoration. Such a call never reached the hook or execution. */
+export function isParseRejection(content: string, toolName: string): boolean {
+  const prefix = `Invalid args for tool "${toolName}": Tool arguments `;
+  if (!content.startsWith(prefix)) return false;
+  const rest = content.slice(prefix.length);
+  const end = "\n\nUpdate the arguments and call the tool again.";
+  const cut = rest.lastIndexOf(end);
+  if (cut === -1) return false;
+  const tail = rest.slice(cut + end.length);
+  return /^(?:are not valid JSON: [\s\S]*?|must be a JSON object\.)\n\nReceived arguments:\n/.test(rest)
+    && (tail === "" || REMINDER_SUFFIX.test(tail));
+}
+
 /** Detection evidence, never enforcement. Results arrive after a tool may have
  * executed, and the stream carries no outcome field: a result other than the
  * managed denial is also what upstream emits for calls it rejected BEFORE the
@@ -48,7 +64,8 @@ export function carriesDenial(content: string, reason: string): boolean {
 export function createHookEscapeMonitor(
   ctx: Omit<PolicyContext, "rescueEvaluator"> & { cwd: string; kimiVersion?: string | null },
 ) {
-  const pending = new Map<string, { reason: string; tool_name: string }>();
+  const pending = new Map<string, { reason: string; tool_name: string; emptyArgs: boolean }>();
+  const parseRejects = kimiCertifiedReleaseHas(ctx.kimiVersion, "parse-rejects-invalid-arguments");
   return {
     observe(record: StreamJsonRecord): HookEscape | undefined {
       if (!ctx.commandLabel) return;
@@ -62,7 +79,8 @@ export function createHookEscapeMonitor(
             tool_input: args, tool_call_id: call.id, cwd: ctx.cwd,
           }, ctx);
           if (!("evaluator" in result) && result.decision === "deny") {
-            pending.set(call.id, { reason: result.reason!, tool_name: call.function.name });
+            pending.set(call.id, { reason: result.reason!, tool_name: call.function.name,
+              emptyArgs: call.function.arguments === "{}" });
           }
         }
       } else if (record.role === "tool") {
@@ -70,7 +88,8 @@ export function createHookEscapeMonitor(
         if (denied) {
           pending.delete(record.tool_call_id);
           const observed = kimiCertifiedReleaseHas(ctx.kimiVersion, "text-block-result") ? streamToolOutput(record.content) : record.content;
-          if (!carriesDenial(observed, denied.reason)) {
+          const parseRejected = parseRejects && denied.emptyArgs && isParseRejection(observed, denied.tool_name);
+          if (!parseRejected && !carriesDenial(observed, denied.reason)) {
             return { tool_call_id: record.tool_call_id, tool_name: denied.tool_name,
               kind: "mismatch", content_excerpt: record.content.slice(0, 200) };
           }

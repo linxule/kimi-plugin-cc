@@ -1,4 +1,4 @@
-import { singleTextOutput, streamToolOutput } from "../../runtime/hook-escape.js";
+import { isParseRejection, singleTextOutput, streamToolOutput } from "../../runtime/hook-escape.js";
 import { expect, test } from "bun:test";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -184,4 +184,47 @@ test("stock tool results match only a single text block, never marker prose in m
     expect(singleTextOutput(other)).toBeUndefined();
     expect(streamToolOutput(JSON.stringify(other))).toBe(JSON.stringify(other));
   }
+});
+
+// Byte-exact stock 2.9.1 output for a malformed Write under `ask` (scripted
+// loopback provider, real hook): the stream shows the call as `{}` and the
+// parse-stage rejection as its result, with no `argumentsError` field.
+const PARSE_INVALID_JSON = "Invalid args for tool \"Write\": Tool arguments are not valid JSON: Unterminated string in JSON at position 42 (line 1 column 43)\n\nReceived arguments:\n{\"path\": \"x.txt\", \"content\": \"unterminated\n\nUpdate the arguments and call the tool again.";
+const PARSE_NON_OBJECT = "Invalid args for tool \"Write\": Tool arguments must be a JSON object.\n\nReceived arguments:\n[1]\n\nUpdate the arguments and call the tool again.";
+
+test("a parse-rejected call streamed as {} is not an escape on rows that reject invalid arguments at parse", () => {
+  for (const content of [PARSE_INVALID_JSON, PARSE_NON_OBJECT, PARSE_NON_OBJECT + REMINDER_1]) {
+    const monitor = createHookEscapeMonitor({ ...ctx, kimiVersion: "2.9.1" });
+    monitor.observe(call("Write", "{}", "bad"));
+    expect(monitor.observe({ role: "tool", tool_call_id: "bad", content })).toBeUndefined();
+    expect(monitor.settle()).toEqual([]);
+  }
+});
+
+test("parse-rejection text stays a mismatch without the capability, with non-empty arguments, or for another tool", () => {
+  const cases: [string | null, string, string, string][] = [
+    ["2.9.0", "Write", "{}", PARSE_NON_OBJECT],
+    [null, "Write", "{}", PARSE_NON_OBJECT],
+    ["2.9.1", "Write", '{"path":"x"}', PARSE_NON_OBJECT],
+    ["2.9.1", "Bash", "{}", PARSE_NON_OBJECT],
+    ["2.9.1", "Write", "{}", PARSE_NON_OBJECT + "\nwrote x.txt"],
+    ["2.9.1", "Write", "{}", "Invalid args for tool \"Write\": must have required property 'path'\n\nUpdate the arguments and call the tool again."],
+  ];
+  for (const [kimiVersion, name, args, content] of cases) {
+    const monitor = createHookEscapeMonitor({ ...ctx, kimiVersion });
+    monitor.observe(call(name, args, "bad"));
+    expect(monitor.observe({ role: "tool", tool_call_id: "bad", content })).toMatchObject({ kind: "mismatch", tool_name: name });
+  }
+});
+
+test("isParseRejection matches only upstream's two parse issues for the named tool", () => {
+  expect(isParseRejection(PARSE_INVALID_JSON, "Write")).toBe(true);
+  expect(isParseRejection(PARSE_NON_OBJECT, "Write")).toBe(true);
+  // Node's V8 (which runs Kimi) quotes the raw source, so a multi-line payload
+  // puts newlines in the JSON error itself.
+  const multiline = 'Unexpected token \'}\', "{"path":\n}" is not valid JSON';
+  expect(isParseRejection(`Invalid args for tool "Write": Tool arguments are not valid JSON: ${multiline}\n\nReceived arguments:\n{"path":\n}\n\nUpdate the arguments and call the tool again.`, "Write")).toBe(true);
+  expect(isParseRejection(PARSE_NON_OBJECT, "Read")).toBe(false);
+  expect(isParseRejection(PARSE_NON_OBJECT.replace("must be a JSON object.", "must be an array."), "Write")).toBe(false);
+  expect(isParseRejection(PARSE_NON_OBJECT.replace("\n\nReceived arguments:\n", "\n"), "Write")).toBe(false);
 });

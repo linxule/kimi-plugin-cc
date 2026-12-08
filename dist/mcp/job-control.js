@@ -252,6 +252,12 @@ export async function cancelMcpJob(env, input, options) {
         stderr: process.stderr,
         mcpCompanionIdentity: companionIdentity,
         mcpKimiIdentity: kimiIdentity,
+        bindMcpKimiIdentity: async (store, current) => {
+            if (!task)
+                return jobKimiIdentity(current);
+            const latest = store.getMcpTask(current.job_id) ?? task;
+            return mcpKimiIdentity(await captureKimiIdentity(store, latest, current), current);
+        },
     });
     const current = await loadJobSnapshot(env, { action: "status", jobId: job.job_id, workspace: workspace.cwd });
     const metadata = jobMetadata(current.task, current.job, workspace.cwd);
@@ -519,9 +525,23 @@ async function captureKimiIdentity(store, task, job) {
     const identity = job.kimi_pid !== null
         ? await readProcessIdentity(job.kimi_pid)
         : undefined;
-    if (!identity)
+    if (!identity || !matchesRecordedKimi(job, identity))
         return task;
     return store.updateMcpTask(task.task_id, { kimi_identity: JSON.stringify(identity) });
+}
+/** A PID whose occupant differs from the identity the job recorded at spawn is
+ * not adopted; with no recorded identity the live probe is the only evidence. */
+function matchesRecordedKimi(job, identity) {
+    if (job.kimi_identity == null)
+        return true;
+    try {
+        const recorded = JSON.parse(job.kimi_identity);
+        return recorded.pid === identity.pid && recorded.startToken === identity.startToken &&
+            recorded.processGroupId === identity.processGroupId;
+    }
+    catch {
+        return false;
+    }
 }
 async function reconcileStaleCompanion(store, paths, task, job) {
     const updatedAt = Date.parse(job.updated_at);
