@@ -2,10 +2,12 @@
 
 Release notes for notable plugin changes. Published tags and GitHub Releases never change.
 
-## 3.1.8 — Unreleased
+## 3.1.8 — 2026-12-12
 
 - Certify stock [Kimi Code 2.10.0](docs/upstream-2.10.0-certification.md) for all seven operations. Explicit `setup --install-kimi` now selects 2.10.0. Existing installs stay pinned.
 - On 2.10.0, managed jobs turn off file watching so configuration edits take effect on the next launch, not midway through a checked tool call.
+
+The bundled safety hook changed. After updating the plugin, run `setup` (or `kimi_setup` with action `install`) once to refresh the shared hook. This does not upgrade the CLI.
 
 ## 3.1.7 — 2026-12-08
 
