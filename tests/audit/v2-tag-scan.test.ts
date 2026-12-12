@@ -30,6 +30,7 @@ import path from "node:path";
 import { describe, expect, test } from "bun:test";
 
 import stock290Pins from "./pins-2.9.0.json" with { type: "json" };
+import stock2100Pins from "./pins-2.10.0.json" with { type: "json" };
 import stock291Pins from "./pins-2.9.1.json" with { type: "json" };
 import { KIMI_V2_RELEASES, kimiVersionsWith } from "../../runtime/kimi-releases.js";
 import { PLAN_PAIR_BOOKKEEPING } from "../../runtime/native-v2-preflight.js";
@@ -225,6 +226,7 @@ const HASHES_2_8_0: Record<string, string> = {
 };
 
 const PINNED_HASHES: Record<string, Record<string, string>> = {
+  "2.10.0": stock2100Pins,
   "2.9.1": stock291Pins,
   "2.9.0": stock290Pins,
   "2.8.0": HASHES_2_8_0,
@@ -304,6 +306,8 @@ const stock29Layout = (version: string) => versionAtLeast(version, 2, 9);
 /** Tags audited with the hidden provider-level retry for invalid tool arguments; later tags settle them as failed results. */
 const INVALID_ARGUMENT_RETRY: ReadonlySet<string> = new Set(["2.8.0", "2.8.1", "2.9.0"]);
 const isStock29 = SOURCE !== undefined && existsSync(SOURCE) && stock29Layout(upstreamVersion());
+const isStock210 = isStock29 && upstreamAtLeast(2, 10);
+const providerErrors = isStock210 ? "features/providerCatalog/catalog" : isStock29 ? "provider-catalog" : "llm-adapter/contract";
 const lifecyclePath = (version: string) => stock29Layout(version)
   ? `${CORE}/project/sessionLifecycle/sessionLifecycleService.ts`
   : `${CORE}/workspace/sessionLifecycle/sessionLifecycleService.ts`;
@@ -486,7 +490,9 @@ suite("native-v2 tag scan (>= 2.8.0 floor): the no-plan construction holds at th
     expect(toml).toContain("return str.replaceAll(/_([a-z])/g, (_, ch: string) => ch.toUpperCase());");
     expect(toml).toContain("const domain = snakeToCamel(key);");
     const flag = read(`${CORE}/app/flag/flag.ts`);
-    expect(flag).toContain(isStock29 ? "out[profile] = isPlainObject(rawBucket) ? cloneRecord(rawBucket) : rawBucket" : "isPlainObject(rawSnake) ? cloneRecord(rawSnake) : rawSnake");
+    const normalization = isStock210 ? read(`${CORE}/app/flag/experimentalConfig.ts`) : flag;
+    if (isStock210) expect(flag).toContain("from './experimentalConfig'");
+    expect(normalization).toContain(isStock29 ? "out[profile] = isPlainObject(rawBucket) ? cloneRecord(rawBucket) : rawBucket" : "isPlainObject(rawSnake) ? cloneRecord(rawSnake) : rawSnake");
     expect(flag).toContain("fromToml: experimentalFromToml");
     expect(existsSync(abs(`${CORE}/session/subagent/flag.ts`))).toBe(false);
     expect(filesContaining([CORE, CORE_RUNTIME, CLI, KAP, SDK, KLIENT, ACP], /subagent_fork|SUBAGENT_FORK/)).toEqual([]);
@@ -557,16 +563,34 @@ suite("native-v2 tag scan (>= 2.8.0 floor): the no-plan construction holds at th
       `${CORE}/agent/toolExecutor/toolExecutor.ts`,
       `${CORE}/agent/toolExecutor/toolExecutorService.ts`,
       `${CORE}/agent/toolPolicy/toolPolicyService.ts`,
-      `${CORE}/agent/toolSelect/toolSelectService.ts`,
+      ...(isStock210 ? [] : [`${CORE}/agent/toolSelect/toolSelectService.ts`]),
       `${CORE}/features/externalHooks/agent/agentExternalHooksService.ts`,
       `${CORE}/features/fileHistory/fileHistoryService.ts`,
       `${CORE}/features/plan/planService.ts`,
+      ...(isStock210 ? [`${CORE}/features/toolSelect/toolSelectService.ts`, `${CORE}/features/tower/towerService.ts`] : []),
     ]);
     expect(filesContaining([CORE], "registerToolBatchStarting(")).toEqual([
       `${CORE}/agent/loop/loop.ts`,
       `${CORE}/agent/loop/loopService.ts`,
       `${CORE}/features/swarm/agent/swarmService.ts`,
     ]);
+  });
+
+  if (isStock210) test("hook reloads serialize and the managed child can disable file watchers", () => {
+    const runner = read(`${CORE}/features/externalHooks/app/externalHooksRunnerService.ts`);
+    expect(runner).toContain("this.reloadTail = this.reloadTail.catch(() => undefined).then(() => this.loadSafe());");
+    orderedIndexes(runner, ["private async triggerInner(", "await this.reloadTail;", "await runMatchedHooks("], "reload before dispatch");
+    const agent = read(`${CORE}/features/externalHooks/agent/agentExternalHooksService.ts`);
+    orderedIndexes(agent, [
+      "private async runPreToolUse(", "await this.runner.settled();", "this.runner.hasHooksFor('PreToolUse')",
+      "this.runner.trigger('PreToolUse'", "toolCallId: context.call.id",
+    ], "wait for hook configuration before matching the original call");
+    const watch = read(`${CORE}/human/utils/watch.ts`);
+    expect(watch).toContain("if (!isWatchEnabled()) return disabledWatchHandle();");
+    orderedIndexes(watch, [
+      "WATCH_ENV = 'KIMI_CODE_WATCH'", "FALSE_WATCH_ENV = new Set(['0'", "process.env[WATCH_ENV]",
+      "if (FALSE_WATCH_ENV.has(raw)) return false;", "return watchEnabledFromConfig;",
+    ], "watch environment overrides config");
   });
 
   test("generic executors are constructed only inside the managed agent composition", () => {
@@ -832,16 +856,38 @@ suite("native-v2 tag scan (>= 2.8.0 floor): the no-plan construction holds at th
 
   test("session restore folds only the wire journal (the journal taint scan's premise)", () => {
     const dispatcher = read(`${CORE}/state/eventDispatcherService.ts`);
-    expect(dispatcher).toContain("this.wire.readJournal()");
+    expect(dispatcher).toContain(isStock210 ? "this.wire.readJournalChain()" : "this.wire.readJournal()");
     expect(dispatcher).not.toMatch(/\b(loadSnapshot|readSnapshot|readCheckpoint|restoreSnapshot)\s*\(/);
     const wireReads = [...dispatcher.matchAll(/this\.wire\.(read\w*)\(/g)].map((m) => m[1]);
     expect(new Set(wireReads).size).toBeGreaterThan(0);
     for (const method of wireReads) {
-      expect(["readJournal", "readRestorable", "readRestoreChains"]).toContain(method);
+      expect(isStock210
+        ? ["readJournalChain", "readRestorableChain", "readRestoreChains"]
+        : ["readJournal", "readRestorable", "readRestoreChains"]).toContain(method);
     }
     expect(read(`${CORE}/wire/record.ts`)).toContain("AGENT_WIRE_RECORD_KEY = 'wire.jsonl'");
     const wireService = read(`${CORE}/wire/wireService.ts`);
-    expect(wireService).toContain("for await (const { record } of this.readEntries(false))");
+    if (isStock210) {
+      orderedIndexes(wireService, [
+        "async open()", "this.scanIntoReplica()", "private async scanIntoReplica()", "scan = await this.readStableEntries();",
+        "this.replica.reset(scan.entries)", "async ensureOpened()", "await this.open();",
+        "private runtimeLines()", "return this.replica.entries().map(runtimeLineOf);",
+      ], "wire replica provenance");
+      expect(wireService).toContain("const source = this.log.read<WireRecord>(this.wireScope, AGENT_WIRE_RECORD_KEY,");
+      orderedIndexes(wireService, [
+        "readRestoreChains():", "restorable: this.readRestorableChain()", "journal: this.readJournalChain()",
+        "readRestorableChain():", "const entries = this.runtimeLines();",
+        "normalizeLegacyTurnSteerRecords(restorableChain(entries, tree).map(({ record }) => record))",
+        "readJournalChain():", "this.runtimeLines().map(({ record }) => record)",
+      ], "both chains derive from the same replica");
+      orderedIndexes(dispatcher, [
+        "async restore()", "await this.wire.ensureOpened()", "this.replayRecords()", "const chains = this.wire.readRestoreChains();",
+        "this.replayPass(chains.restorable, true, resolved, batch)", "this.replayPass(chains.journal, false, resolved, batch)",
+        "this.executeEvent(entry.event, undoable, batch)", "this.eventClasses.get(record.type)",
+      ], "cold restore and event resolution");
+    } else {
+      expect(wireService).toContain("for await (const { record } of this.readEntries(false))");
+    }
     const logReads = wireService.match(/this\.log\.read(?:<[^>]*>)?\(\s*\n?\s*this\.wireScope,\s*\n?\s*(\w+)/g) ?? [];
     expect(logReads.length).toBeGreaterThan(0);
     for (const call of logReads) expect(call).toContain("AGENT_WIRE_RECORD_KEY");
@@ -852,11 +898,13 @@ suite("native-v2 tag scan (>= 2.8.0 floor): the no-plan construction holds at th
       const restorable = body.slice(0, end);
       expect(restorable).toContain("this.readStableEntries()");
       expect(restorable).toContain("restorableChain(entries, tree)");
+    }
+    if (isStock210 || wireService.includes("readRestorable()")) {
       const fork = read(`${CORE}/wire/tree/fork.ts`);
       expect(fork).toMatch(/export function restorableChain\(\s*entries: readonly WireLine\[\],\s*tree: WireTree,?\s*\)/);
       expect(fork).not.toMatch(/from '(node:fs|#\/persist|#\/app\/storage)/);
     }
-    if (wireReads.includes("readRestoreChains")) {
+    if (wireReads.includes("readRestoreChains") && !isStock210) {
       const start = wireService.indexOf("async readRestoreChains()");
       expect(start, "readRestoreChains declaration missing").toBeGreaterThan(-1);
       const body = wireService.slice(start);
@@ -867,15 +915,17 @@ suite("native-v2 tag scan (>= 2.8.0 floor): the no-plan construction holds at th
       expect(chains).toContain(
         "restorable: normalizeLegacyTurnSteerRecords(restorableChain(entries, tree).map(({ record }) => record))",
       );
-      const human = read(`${CORE}/wire/human.ts`);
-      expect(human).toContain("normalized.push(record);");
-      expect(human).not.toMatch(/plan_mode|["'`]plan\.|planMode|PlanMode/);
       expect(chains).toContain("journal: entries.map(({ record }) => record)");
       expect(dispatcher).toContain("this.replayPass(chains.restorable, true, resolved)");
       expect(dispatcher).toContain("this.replayPass(chains.journal, false, resolved)");
     }
     expect(read(`${CORE}/state/state.ts`)).toContain("snapshotExcluded");
-    expect(dispatcher).toContain("this.folded.events.get(record.type)");
+    if (wireReads.includes("readRestoreChains")) {
+      const human = read(`${CORE}/wire/human.ts`);
+      expect(human).toContain("normalized.push(record);");
+      expect(human).not.toMatch(/plan_mode|["'`]plan\.|planMode|PlanMode/);
+    }
+    expect(dispatcher).toContain(isStock210 ? "this.eventClasses.get(record.type)" : "this.folded.events.get(record.type)");
   });
 
   test("wire migrations never rewrite a record type into the plan domain", () => {
@@ -916,7 +966,7 @@ suite("native-v2 tag scan (>= 2.8.0 floor): the no-plan construction holds at th
     expect(read(lifecyclePath(upstreamVersion()))).toContain(
       "return `session_${randomUUID()}`;",
     );
-    const wireScan = read(`${CORE}/app/sessionExport/wire-scan.ts`);
+    const wireScan = read(`${CORE}/${isStock210 ? "features" : "app"}/sessionExport/wire-scan.ts`);
     expect(wireScan).toContain("const WIRE_FILENAME = 'wire.jsonl';");
     expect(wireScan).toContain("const agentsDir = join(sessionDir, 'agents');");
   });
@@ -964,24 +1014,38 @@ boundedSwarmSuite("exact bounded-swarm source premises (>= 2.8.0)", () => {
     expect(batch).toContain("this.pending = [...this.states];");
     expect(batch).toContain("const completion = await handle.completion;");
     const outcome = section(batch, "private handleAttemptOutcome(", "private handleAttemptError(");
-    expect(outcome.indexOf("this.releaseAttempt(attempt)")).toBeLessThan(outcome.indexOf("this.requeueRateLimited(attempt, outcome.agentId)"));
+    orderedIndexes(outcome, [
+      "this.releaseAttempt(attempt)", "this.requeueRateLimited(attempt, outcome.agentId)",
+    ], "release the previous attempt before requeue");
     expect(batch).toContain("state.retryAgentId = agentId;");
     expect(batch).toContain("this.pending.unshift(state);");
     expect(batch).toContain("this.launcher.retry(attempt.state.retryAgentId, runOptions)");
     const runner = read(`${CORE}/session/subagent/runAgentTurn.ts`);
-    expect(runner).toContain("return awaitRunCompletion(target, loop, loop.retry(), options);");
-    const quiescent = section(runner, "async function awaitQuiescent(", "async function stopChildTasks(");
-    expect(quiescent).toContain("const result = await loop.settled();");
-    expect(quiescent).toContain("await Promise.all(active.map((task) => tasks.wait(task.taskId)));");
     const loop = read(`${CORE}/agent/loop/loopService.ts`);
-    expect(section(loop, "async retry():", "private maybeSettle()")).toContain("await this.settled();");
-    expect(loop).toContain("await loop.waitForIdle();\n    await this.turns.drain();");
     const settled = section(loop, "async settled(): Promise<TurnResult | undefined> {", "continueTurn(");
-    orderedIndexes(settled, [
-      "await this.startPromise;",
-      "if (loop === undefined) {",
-      "await loop.waitForIdle();\n    await this.turns.drain();",
-    ], "loopService.settled");
+    if (isStock210) {
+      orderedIndexes(runner, [
+        "if (request.kind === 'retry')", "watchRunCompletion(target, options.signal", "retry: () => loop.retry()",
+        "let retryFinished = options.retry === undefined;", "if (!retryFinished || hasPendingWork(loop, tasks)) return;",
+        "const last = await loop.settled();", "if (hasPendingWork(loop, tasks)) return;", "resolve(completion);",
+        "options.retry().then((result)", "retryFinished = true;", "void evaluate();",
+      ], "retry completion waits for idle and rechecks tasks");
+      expect(runner).toContain("return loop.snapshot().hasPendingRequests || tasks.list(true).length > 0;");
+      orderedIndexes(loop, [
+        "async retry():", "this.loop.continue({ force: true });", "await this.settled();", "return result === previous ? undefined : result;",
+      ], "loop retry");
+      orderedIndexes(settled, [
+        "await this.readyPromise;", "await this.taskReconciliation;", "await this.loop.waitForIdle();",
+        "await this.turns.drain();", "await this.wire.flush();",
+      ], "loopService.settled");
+    } else {
+      expect(runner).toContain("return awaitRunCompletion(target, loop, loop.retry(), options);");
+      const quiescent = section(runner, "async function awaitQuiescent(", "async function stopChildTasks(");
+      expect(quiescent).toContain("const result = await loop.settled();");
+      expect(quiescent).toContain("await Promise.all(active.map((task) => tasks.wait(task.taskId)));");
+      expect(section(loop, "async retry():", "private maybeSettle()")).toContain("await this.settled();");
+      orderedIndexes(settled, ["await this.startPromise;", "if (loop === undefined) {", "await loop.waitForIdle();\n    await this.turns.drain();"], "loopService.settled");
+    }
   });
 
   test("active swarm rejects parallel model batches and holds the tool lease until return", () => {
@@ -993,11 +1057,30 @@ boundedSwarmSuite("exact bounded-swarm source premises (>= 2.8.0)", () => {
     expect(guard).toContain("reason: 'agent_swarm_batch'");
     expect(read(`${CORE}/features/swarm/tools/agent-swarm/agentSwarmTool.ts`)).toContain("accesses: ToolAccesses.all(),");
     const executor = read(`${CORE}/agent/toolExecutor/toolExecutorService.ts`);
-    expect(executor).toContain("const release = await batch.scheduler.lease(");
+    if (isStock210) {
+      orderedIndexes(executor, [
+        "ticket.concurrencySafe = isConcurrencySafe(context.prepared.execution);", "this.drainBatch(ticket.batch);",
+        "const release = await ticket.leased;", "this.leases.set(context.taskId, release);",
+        "context.prepared.onExecuted = () => {", "this.leases.get(context.taskId)?.();",
+      ], "ordered tool lease");
+      orderedIndexes(executor, [
+        "const ticket = batch.tickets[0]!", "if (!ticket.done && !ticket.ready) return;",
+        "batch.tickets.shift();", "batch.scheduler.lease(ticket.concurrencySafe, ticket.signal)", "ticket.leased.resolve(release)",
+      ], "FIFO tickets");
+      const contract = read(`${CORE}/tool/toolContract.ts`);
+      expect(contract).toContain("return [{ kind: 'all' }];");
+      expect(contract).toContain("return (execution.accesses ?? ToolAccesses.all()).every(");
+      expect(contract).toContain("access.kind === 'file' && (access.operation === 'read' || access.operation === 'search')");
+      expect(read(`${CORE}/features/swarm/tools/agent-swarm/agentSwarmTool.ts`)).not.toContain("concurrencySafe");
+    } else {
+      expect(executor).toContain("const release = await batch.scheduler.lease(");
+    }
     expect(executor).toContain("context.prepared.onExecuted = () => {");
     const scheduler = read(`${CORE}/agent/toolExecutor/toolScheduler.ts`);
     expect(scheduler).toContain("return { result: new Promise<void>((resolve) => { release = resolve; }) };");
-    expect(scheduler).toContain("ToolAccesses.conflict(task.accesses, candidate.accesses)");
+    expect(scheduler).toContain(isStock210
+      ? "if (!task.concurrencySafe) return this.activeTasks.length > 0 || queuedBefore.length > 0;"
+      : "ToolAccesses.conflict(task.accesses, candidate.accesses)");
   });
 
   test("fresh children have per-agent inactive swarm state and cannot enter it as a tool", () => {
@@ -1072,10 +1155,20 @@ boundedSwarmSuite("exact bounded-swarm source premises (>= 2.8.0)", () => {
     const abort = read(`${CORE}/_base/utils/abort.ts`);
     expect(section(abort, "export function abortable<T>(", "export function linkAbortSignal(")).toContain("reject(abortReason(signal));");
     const runner = read(`${CORE}/session/subagent/runAgentTurn.ts`);
-    const completion = section(runner, "async function awaitRunCompletion(", "async function awaitQuiescent(");
-    expect(completion).toContain("loop.cancel(undefined, reason);");
-    expect(completion).toContain(isStock29 ? "abortCleanup ??= stopChildTasks(tasks, loop, reason);" : "abortCleanup ??= stopChildTasks(target, loop, reason);");
-    expect(completion).toContain(isStock29 ? "lastResult = await awaitQuiescent(tasks, loop);" : "lastResult = await awaitQuiescent(target, loop);");
+    if (isStock210) {
+      const completion = section(runner, "function watchRunCompletion(", "async function rejectedRun(");
+      orderedIndexes(completion, [
+        "loop.cancel(undefined, reason, { continue: false });", "abortCleanup ??= stopChildTasks(tasks, loop, reason);",
+        "await abortCleanup;", "await stopChildTasks(tasks, loop, reason);", "await loop.settled().catch(() => undefined);",
+        "await stopChildTasks(tasks, loop, reason);", "resolve(rejectedRun(reason));",
+      ], "abort drains child tasks around loop settlement");
+    } else {
+      const completion = section(runner, "async function awaitRunCompletion(", "async function awaitQuiescent(");
+      expect(completion).toContain("loop.cancel(undefined, reason);");
+      const owner = isStock29 ? "tasks" : "target";
+      expect(completion).toContain(`abortCleanup ??= stopChildTasks(${owner}, loop, reason);`);
+      expect(completion).toContain(`lastResult = await awaitQuiescent(${owner}, loop);`);
+    }
     const stop = section(runner, "async function stopChildTasks(", "function classifyTurnResult(");
     expect(stop).toContain("loop.suppressTaskNotifications(active.map((task) => task.taskId));");
     expect(stop).toContain("await Promise.all(active.map((task) => tasks.stop(task.taskId, message)));");
@@ -1102,10 +1195,11 @@ boundedSwarmSuite("exact bounded-swarm source premises (>= 2.8.0)", () => {
     expect(completion).toContain("type: 'tool.async_ended'");
     expect(completion).toContain("const shouldQueue = this.shouldQueueTaskNotification?.(slot.handler.taskId) ?? true;");
     expect(completion).toContain("this.mailbox.queue([message]);");
-    expect(completion).toContain("if (drained && !this.resetting) this.held = false;");
+    expect(completion).toContain(`if (drained && !this.resetting${isStock210 ? " && !this.quiescingForClose" : ""}) this.held = false;`);
     expect(loop).toContain("return this.normal.length > 0 || this.notifyEntries.length > 0;");
     const onSchedule = section(loop, "onSchedule: (ctrl) => {", "onClose: (ctrl) =>");
-    expect(onSchedule).toContain("if (ctrl.state.status !== 'idle' || this.hasPendingCompletions) return;");
+    expect(onSchedule).toContain(`if (ctrl.state.status !== 'idle' || this.hasPendingCompletions${isStock210 ? " || !this.schedulingAllowed()" : ""}) return;`);
+    if (isStock210) expect(loop).toContain("return this.activeHold?.kind !== 'quiescence' && this.gates.size === 0 && !this.quiescingForClose;");
     expect(onSchedule).toContain("this.schedule(ctrl);");
     const schedule = section(loop, "private canSchedule(state: LoopActorState): boolean {", "private schedule(ctrl: LoopControl): boolean {");
     expect(schedule).toContain("state.status === 'idle' &&");
@@ -1113,7 +1207,7 @@ boundedSwarmSuite("exact bounded-swarm source premises (>= 2.8.0)", () => {
     expect(schedule).toContain("!this.hasPendingCompletions &&");
     expect(schedule).toContain("(this.mailbox.hasTrigger || this.mailbox.hasReminders)");
     const scheduled = section(loop, "private schedule(ctrl: LoopControl): boolean {", "private activate(");
-    expect(scheduled).toContain("const next = this.mailbox.hasTrigger ? this.mailbox.take(this.durable.nextTurnId) : undefined;");
+    expect(scheduled).toContain(`const next = this.mailbox.hasTrigger ? this.mailbox.take(this.durable.nextTurnId${isStock210 ? ", isolateNormal" : ""}) : undefined;`);
     expect(scheduled).toContain("this.activate(ctrl, next);");
     const actor = read(`${CORE_RUNTIME}/actor/actor.ts`);
     expect(section(actor, "const runSchedule = (): void => {", "const drainCheckpoint = (): void => {")).toContain("options.onSchedule?.(ctrl);");
@@ -1218,7 +1312,7 @@ boundedSwarmSuite("exact bounded-swarm source premises (>= 2.8.0)", () => {
   });
 
   test("structured errors retain swarm rate-limit classification", () => {
-    const errors = read(`${CORE}/${isStock29 ? "provider-catalog" : "llm-adapter/contract"}/errors.ts`);
+    const errors = read(`${CORE}/${providerErrors}/errors.ts`);
     expect(errors).toContain("if (error instanceof APIProviderQuotaExhaustedError) return false;");
     expect(errors).toContain("if (error instanceof APIProviderRateLimitError) return true;");
     expect(errors).toContain("if (statusCode !== undefined) return statusCode === 429;");
@@ -1232,7 +1326,7 @@ boundedSwarmSuite("exact bounded-swarm source premises (>= 2.8.0)", () => {
     expect(response).toContain("case 'rate_limit':");
     expect(response).toContain("return 'APIProviderRateLimitError';");
     const batch = read(`${CORE}/features/swarm/session/agentRunBatch.ts`);
-    expect(batch).toContain(`import { isProviderRateLimitError } from '#/${isStock29 ? "provider-catalog" : "llm-adapter/contract"}/errors';`);
+    expect(batch).toContain(`import { isProviderRateLimitError } from '#/${providerErrors}/errors';`);
     expect(batch).toContain("if (isProviderRateLimitError(error)) {");
   });
 
@@ -1246,10 +1340,10 @@ boundedSwarmSuite("exact bounded-swarm source premises (>= 2.8.0)", () => {
   test("other builtin model detachment callers remain the separately denied delegation and question tools", () => {
     expect(filesContaining([`${CORE}/agent/tools`, `${CORE}/features`], /\bdetach\?\.\(/)).toEqual([
       `${CORE}/agent/tools/agent/agentTool.ts`,
-      `${CORE}/agent/tools/ask-user-question/askUserQuestionTool.ts`,
+      `${CORE}/${isStock210 ? "features/interaction" : "agent"}/tools/ask-user-question/askUserQuestionTool.ts`,
       `${CORE}/agent/tools/os/bash/bashTool.ts`,
-      `${CORE}/features/tower/tools/spawn/spawnTool.ts`,
-    ]);
+      `${CORE}/features/tower/${isStock210 ? "sandbox/ops/spawn" : "tools/spawn/spawnTool"}.ts`,
+    ].sort());
     expect(read(`${CORE}/features/swarm/tools/agent-swarm/agentSwarmTool.ts`)).toContain("runInBackground: false,");
   });
 });
@@ -1311,7 +1405,7 @@ function sliceBetween(source: string, start: string, end: string): string {
 
 // SHA-256 of each audited `taskWaitTool.ts` for certified rows (>= 2.8.0 floor).
 const WAIT_FOR_TOOL_SOURCES: Readonly<Record<string, readonly string[]>> = {
-  "fe8f52c55eb080e9e9b4cef218c527c4199da58d099148b9daba1832db0e3cca": ["2.9.0", "2.9.1"],
+  "fe8f52c55eb080e9e9b4cef218c527c4199da58d099148b9daba1832db0e3cca": ["2.9.0", "2.9.1", "2.10.0"],
   "2b6c62a2fc611c6bf27f998d76d3de98f072dde83e91e1fb4ea09fd9aa42dc35": ["2.8.0", "2.8.1"],
 };
 
@@ -1331,7 +1425,9 @@ releaseRowSuite("per-release premises of the scope, flag and print relaxations (
 
     test(`${v}: a per-flag env override beats config and the master flag, and "0" parses false`, () => {
       const service = gitShow(v, `${CORE}/app/flag/flagService.ts`);
-      expect(service).toContain("export const MASTER_ENV = 'KIMI_CODE_EXPERIMENTAL_FLAG';");
+      const config = versionAtLeast(v, 2, 10) ? gitShow(v, `${CORE}/app/flag/experimentalConfig.ts`) : service;
+      if (versionAtLeast(v, 2, 10)) expect(service).toContain("MASTER_ENV } from './experimentalConfig'");
+      expect(config).toContain("export const MASTER_ENV = 'KIMI_CODE_EXPERIMENTAL_FLAG';");
       const explain = service.slice(service.indexOf("explain(id: FlagId)"));
       orderedIndexes(explain, stock29Layout(v) ? [
         "const envOverride = parseBooleanEnv(this.bootstrap.getEnv(def.env));", "if (envOverride !== undefined)", "enabled: envOverride", "if (stage === 'ga')", "enabled: configValue",

@@ -34,6 +34,8 @@ export type KimiReleaseCapability =
   | "acp-preparation"
   /** Bind the print root explicitly and check all input-rewriting hook layers. */
   | "strict-local-context"
+  /** File watchers can replace the verified hook set during an active turn. */
+  | "hook-config-watch"
   /** A tool result can be one structured text block instead of a plain string. */
   | "text-block-result"
   /** `--environment local` on a fresh print, and the local binding on a web session. */
@@ -92,12 +94,18 @@ const STOCK_291: readonly KimiReleaseCapability[] = Object.freeze([
   "parse-rejects-invalid-arguments",
 ]);
 
+const STOCK_2100: readonly KimiReleaseCapability[] = Object.freeze([
+  ...STOCK_291,
+  "hook-config-watch",
+]);
+
 /** Ascending. Order is visible in error messages and in the exported version arrays. */
 export const KIMI_V2_RELEASES: readonly KimiRelease[] = Object.freeze([
   { version: "2.8.0", commit: "46d9085f", scope: "all", capabilities: BASELINE },
   { version: "2.8.1", commit: "62402f17", scope: "all", capabilities: BASELINE },
   { version: "2.9.0", commit: "914549ff", scope: "all", capabilities: STOCK_29 },
   { version: "2.9.1", commit: "7216a4ce", scope: "all", capabilities: STOCK_291 },
+  { version: "2.10.0", commit: "1597e9c3", scope: "all", capabilities: STOCK_2100 },
 ] satisfies KimiRelease[]);
 
 /** Which row's engine mechanics apply to a version, and whether that version is the row itself. */

@@ -269,8 +269,18 @@ export async function runRecoveryCase(mode:string):Promise<void> {
   }
  });
  assertCommon(result,false,4,4);
- const failed=result.evidence.turns.filter(e=>e.type==='turn.ended'&&e.reason==='failed');assert(failed.length>0);
- assert(result.evidence.workers.some(w=>w.turnPrompts>1),'native recovery must actually retry a failed child');
+ // A long run and a bounded peak alone don't prove the failed worker was idle
+ // before its retry. Check its own journal, independently of scheduler counts.
+ const failures=result.evidence.turns.filter(e=>e.type==='turn.ended'&&e.reason==='failed');
+ assert.equal(failures.length,1);
+ const failure=failures[0]!;
+ const attempts=result.evidence.turns.filter(e=>e.agent===failure.agent);
+ assert.deepEqual(attempts.map(e=>e.type),['turn.prompt','turn.ended','turn.prompt','turn.ended']);
+ assert.equal(attempts[0]!.turnId,failure.turnId);
+ assert.notEqual(attempts[2]!.turnId,failure.turnId);
+ assert.equal(attempts[2]!.turnId,attempts[3]!.turnId);
+ assert.equal(attempts[3]!.reason,'completed');
+ assert(attempts[2]!.time-failure.time>=180_000,'retry must follow the capacity recovery interval');
  assert(result.elapsedMs>193000);assert.equal(pairedCalls(result.rawJournals.filter(j=>j.agent!=='main'),'Write').length,4);
  await writeFile(path.join(BASE,mode,'verified.json'),JSON.stringify({case:mode,cap:4,children:4,peak:result.evidence.peakActiveTurns,elapsedMs:result.elapsedMs,status:'passed'},null,2));
 }

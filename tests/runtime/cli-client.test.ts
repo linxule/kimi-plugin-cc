@@ -331,7 +331,7 @@ describe("runCliPrompt", () => {
       await writeFile(path.join(agentDir, "wire.jsonl"), `${JSON.stringify({ type: "environment.set_binding", environmentId: "local", cwd: root })}\n`);
       await writeFile(path.join(agentDir, "..", "..", "state.json"), JSON.stringify({ id: sessionId, cwd: root, environmentCwd: root }));
       options.resumeSessionId = sessionId;
-      for (const candidate of ["2.8.0", "2.8.1", "2.9.0", "2.9.1"]) {
+      for (const candidate of ["2.8.0", "2.8.1", "2.9.0", "2.9.1", "2.10.0"]) {
         options.env.KIMI_PLUGIN_CC_SMOKE_V2_CANDIDATE = candidate;
         await runCliPrompt(options);
         expect(capturedArgs).toEqual([
@@ -353,7 +353,7 @@ describe("runCliPrompt", () => {
         ]);
       }
       // An unlisted plain 2.x >= 2.8.0 borrows the fresh-print argv of the row below it (G1).
-      for (const candidate of ["2.8.2", "2.9.0", "2.9.2", "2.10.0"]) {
+      for (const candidate of ["2.8.2", "2.9.0", "2.9.2", "2.10.1"]) {
         options.env.KIMI_PLUGIN_CC_SMOKE_V2_CANDIDATE = candidate;
         await runCliPrompt(options);
         expect(capturedArgs).toEqual([
@@ -2453,6 +2453,17 @@ describe("runCliPromptWithBudget", () => {
       await cleanupTestPath(root);
     }
   });
+});
+
+test("managed 2.10.0 children ignore ambient config watching without changing the host", () => {
+  const env = { KIMI_CODE_WATCH: "1" };
+  const child = buildKimiCliEnvironment({
+    cwd: process.cwd(), env,
+    executionPlan: { ...testExecutionPlan("kimi"), kimiVersion: "2.10.0" },
+    commandLabel: "review",
+  });
+  expect(child.KIMI_CODE_WATCH).toBe("0");
+  expect(env.KIMI_CODE_WATCH).toBe("1");
 });
 
 describe("child environment names no launching host", () => {

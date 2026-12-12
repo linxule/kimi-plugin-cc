@@ -311,11 +311,16 @@ var STOCK_291 = Object.freeze([
   ...STOCK_29,
   "parse-rejects-invalid-arguments"
 ]);
+var STOCK_2100 = Object.freeze([
+  ...STOCK_291,
+  "hook-config-watch"
+]);
 var KIMI_V2_RELEASES = Object.freeze([
   { version: "2.8.0", commit: "46d9085f", scope: "all", capabilities: BASELINE },
   { version: "2.8.1", commit: "62402f17", scope: "all", capabilities: BASELINE },
   { version: "2.9.0", commit: "914549ff", scope: "all", capabilities: STOCK_29 },
-  { version: "2.9.1", commit: "7216a4ce", scope: "all", capabilities: STOCK_291 }
+  { version: "2.9.1", commit: "7216a4ce", scope: "all", capabilities: STOCK_291 },
+  { version: "2.10.0", commit: "1597e9c3", scope: "all", capabilities: STOCK_2100 }
 ]);
 var BORROWABLE_CAPABILITIES = new Set([
   "local-environment",

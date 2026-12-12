@@ -1078,6 +1078,10 @@ export function buildKimiCliEnvironment(opts) {
     // swaps remain an upstream exception, so the exact probe and first-line
     // version marker must still prove the spawned artifact's identity.
     env.KIMI_CODE_NO_AUTO_UPDATE = "1";
+    // Keep the verified hook set for this turn. A watched reload can introduce
+    // an input-rewriting hook after preflight. The next launch checks fresh config.
+    if (kimiReleaseHas(opts.executionPlan.kimiVersion, "hook-config-watch"))
+        env.KIMI_CODE_WATCH = "0";
     // Plugin-owned web lifecycles must not inherit ambient idle-session reclamation.
     env.KIMI_CODE_SESSION_IDLE_RECLAIM_MS = "0";
     // Plugin tasks run without tower and subagent fork. A per-flag env value

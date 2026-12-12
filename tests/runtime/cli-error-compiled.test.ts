@@ -46,11 +46,11 @@ test("compiled distributions certify exact 2.8.0 under the >= 2.8.0 rolling floo
         selectIntendedEngine,
       } from '${root}/kimi-engine.js';
       import { usesBoundedSwarmPolicy } from '${root}/swarm-policy.js';
-      assert.deepEqual([...NATIVE_V2_CERTIFIED_VERSIONS], ['2.8.0', '2.8.1', '2.9.0', '2.9.1']);
-      assert.deepEqual([...NATIVE_V2_ANY_OPERATION_VERSIONS], ['2.8.0', '2.8.1', '2.9.0', '2.9.1']);
+      assert.deepEqual([...NATIVE_V2_CERTIFIED_VERSIONS], ['2.8.0', '2.8.1', '2.9.0', '2.9.1', '2.10.0']);
+      assert.deepEqual([...NATIVE_V2_ANY_OPERATION_VERSIONS], ['2.8.0', '2.8.1', '2.9.0', '2.9.1', '2.10.0']);
       for (const operationKind of ['swarm', 'swarm-write']) {
         const versions = NATIVE_V2_CERTIFIED.get(operationKind);
-        assert.deepEqual([...versions], ['2.8.0', '2.8.1', '2.9.0', '2.9.1']);
+        assert.deepEqual([...versions], ['2.8.0', '2.8.1', '2.9.0', '2.9.1', '2.10.0']);
         for (const kimiVersion of versions) {
           assert.equal(usesBoundedSwarmPolicy({
             operationKind, intendedEngine: 'native-v2', kimiVersion,
