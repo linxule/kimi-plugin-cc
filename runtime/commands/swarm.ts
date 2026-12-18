@@ -275,14 +275,15 @@ async function runReadSwarm(
 
   try {
     await sweepStaleJobs(store, paths);
+    const maxConcurrency = resolveSwarmMaxConcurrency(parsed.maxConcurrency);
     const executionPlan = await prepareKimiExecutionPlan({
       operationKind: "swarm",
+      swarmMaxConcurrency: maxConcurrency,
       cwd: context.cwd,
       env: context.env,
       stderr: context.stderr,
     });
 
-    const maxConcurrency = resolveSwarmMaxConcurrency(parsed.maxConcurrency);
     const executionCwd = await realpath(context.cwd);
     const references = await resolveSessionReferences(parsed.referenceSessions, {
       store, env: context.env, spawnCwd: executionCwd, plan: executionPlan, stage: "swarm.reference-session",
@@ -385,6 +386,7 @@ async function runWriteSwarm(
       // cannot diverge merely because --write runs in a separate worktree.
       const executionPlan = await prepareKimiExecutionPlan({
         operationKind: "swarm-write",
+        swarmMaxConcurrency: maxConcurrency,
         cwd: worktreePath,
         env: context.env,
         stderr: context.stderr,

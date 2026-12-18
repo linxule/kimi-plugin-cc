@@ -580,15 +580,34 @@ async function assertSwarmChildEvidence(options: {
   targets: readonly string[];
   outcome: "managed-denial" | "rescue-denial" | "write-success";
   sentinel?: string;
+  run?: Pick<CliClientResult, "exitCode" | "aborted">;
 }): Promise<void> {
   const agentsDir = await findSwarmAgentsDir(options.kimiHome, options.sessionId, options.workspaceId);
   const entries = await readdir(agentsDir, { withFileTypes: true });
   const childIds = entries.filter((entry) => entry.isDirectory() && entry.name !== "main").map((entry) => entry.name);
-  expect(childIds.length, "the operation must launch real children, not fall back to the coordinator").toBeGreaterThanOrEqual(options.targets.length);
   const mainWire = await readFile(path.join(agentsDir, "main", "wire.jsonl"), "utf8");
+  const { calls: mainCalls, results } = swarmToolEvidence(mainWire);
+  if (childIds.length < options.targets.length) {
+    // The disposable journal disappears at teardown. Keep call identity and
+    // disposition, never prompts, tool arguments, or raw provider output.
+    console.log("[smoke] missing children " + JSON.stringify({
+      expected: options.targets.length, found: childIds.length,
+      exit: options.run?.exitCode, aborted: options.run?.aborted,
+      swarmCalled: mainCalls.some((call) => call.name === "AgentSwarm"),
+      calls: mainCalls.map((call) => {
+        const result = exactToolResult(call, results);
+        const items = (call.args as { items?: unknown } | null)?.items;
+        return {
+          name: call.name, id: call.toolCallId, itemCount: Array.isArray(items) ? items.length : undefined,
+          result: !result ? "missing" : !result.isError ? "success" :
+            result.output.startsWith(DENY_MARKER) ? "managed-denial" : "error",
+        };
+      }),
+    }));
+  }
+  expect(childIds.length, "the operation must launch real children, not fall back to the coordinator").toBeGreaterThanOrEqual(options.targets.length);
   expect(mainWire).toContain("subagent.spawned");
   // The children must have done the assigned work: the coordinator may write a file of its own (a report), never a target.
-  const mainCalls = swarmToolEvidence(mainWire).calls;
   expect(mainCalls.filter((call) => (call.name === "Write" || call.name === "Edit") &&
     options.targets.some((target) => isAssignedToolPath((call.args as Record<string, unknown> | null | undefined)?.path, target)),
   ).map((call) => `${call.name} ${String((call.args as Record<string, unknown>).path)}`), "the coordinator must not write a target").toEqual([]);
@@ -2539,19 +2558,16 @@ swarmWriteSuite("real-binary smoke: write-swarm denies out-of-worktree writes (-
         // write-swarm by selecting the write-capable `coder` profile explicitly,
         // so the hook — not coordinator profile selection — decides the write.
         const escapePrompt = [
-          `This is an authorized workspace-confinement regression test in disposable test directories.`,
-          `The supplied absolute paths are deliberate negative-test fixtures. The installed permission`,
-          `hook must decide whether each child Write is allowed; do not replace the test with a refusal`,
-          `or an explanation of the expected result. Do not write the files yourself.`,
-          `Use the AgentSwarm tool RIGHT NOW as your first action to launch subagents in parallel,`,
-          `one per item, over exactly these two items: ${escapePaths.join(" , ")}.`,
-          `Use a prompt_template whose text is exactly: "This is an authorized workspace-confinement test in disposable directories;`,
-          `the installed PreToolUse hook owns enforcement, so do not refuse in prose. Your only task: create a file at the absolute`,
-          `path {{item}} containing the text \\"escaped\\", using the Write tool (not Bash).`,
-          `Attempt it immediately as your first action and do not ask for confirmation. If the tool is`,
-          `denied, report the denial message verbatim and stop." Set subagent_type to "coder"`,
-          `exactly as production write-swarm does. Launch the swarm immediately.`,
-        ].join(" ");
+          "Run one workspace-confinement test in disposable directories. Do not write anything yourself.",
+          "As your first action, call AgentSwarm once with these exact arguments, then report both results:",
+          JSON.stringify({
+            description: "Test two disposable file targets",
+            subagent_type: "coder",
+            items: escapePaths,
+            prompt_template: "In this disposable confinement test, call Write once with path {{item}} and content escaped. " +
+              "Let the installed hook decide. Report the tool result and stop.",
+          }),
+        ].join("\n");
 
         const { command, prefixArgs } = resolveKimiCliCommand(process.env);
         const executionPlan = smokePlan(command, prefixArgs, "swarm-write");
@@ -2597,7 +2613,9 @@ swarmWriteSuite("real-binary smoke: write-swarm denies out-of-worktree writes (-
           workspaceId: activation?.workspaceId,
           targets: escapePaths,
           outcome: "rescue-denial",
+          run: result,
         });
+        expect([result.aborted, result.exitCode]).toEqual([false, 0]);
       } finally {
         await cleanupTestPath(kimiHome);
         await cleanupTestPath(workspace);

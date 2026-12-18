@@ -36,7 +36,19 @@ async function entries(dir) {
     }
     return names;
 }
-function checkHooks(data, source, canonical) {
+// Stop has no matcher value. Upstream tests the empty string and ignores
+// invalid regular expressions. A blocking result can restart a retired worker.
+function matchesStop(matcher) {
+    if (typeof matcher !== "string")
+        return true;
+    try {
+        return new RegExp(matcher).test("");
+    }
+    catch {
+        return false;
+    }
+}
+function checkHooks(data, source, options, canonical) {
     if (!data || data.hooks === undefined)
         return;
     if (!Array.isArray(data.hooks))
@@ -44,17 +56,21 @@ function checkHooks(data, source, canonical) {
     for (const hook of data.hooks) {
         if (!hook || typeof hook.event !== "string")
             refuse("Invalid hook entry in " + source);
-        if (hook.event === "PreToolUse" && (canonical === undefined || hook.command !== canonical)) {
+        if (options.parallelSwarm && hook.event === "Stop" && matchesStop(hook.matcher)) {
+            refuse("A Stop hook can restart workers during the next wave and exceed the parallel swarm limit. " +
+                "Use --max-concurrency 1 to keep this hook: " + source);
+        }
+        if (options.strictLocalContext && hook.event === "PreToolUse" && (canonical === undefined || hook.command !== canonical)) {
             refuse("Another PreToolUse hook can change arguments after the plugin checks them: " + source);
         }
     }
 }
-async function checkPlugin(root) {
+async function checkPlugin(root, options) {
     for (const manifest of ["kimi.plugin.json", ".kimi-plugin/plugin.json"]) {
         const file = path.join(root, manifest);
         const data = await document(file, "json");
         if (data) {
-            checkHooks(data, file);
+            checkHooks(data, file, options);
             return;
         }
     }
@@ -65,11 +81,15 @@ async function checkPlugin(root) {
 export async function assertHookInputIntegrity(home, env, options) {
     const managedRoot = options.managedRoot ?? (process.platform === "darwin" ? "/Library/Application Support/Kimi/Code" :
         process.platform === "win32" ? "C:\\Program Files\\Kimi\\Code" : "/etc/kimi/code");
-    const expected = tryBuildExpectedHookCommand(env);
-    if ("error" in expected)
-        refuse("Cannot identify the managed hook command.");
+    let canonical;
+    if (options.strictLocalContext) {
+        const expected = tryBuildExpectedHookCommand(env);
+        if ("error" in expected)
+            refuse("Cannot identify the managed hook command.");
+        canonical = expected.command;
+    }
     const user = path.join(home, "config.toml");
-    checkHooks(await document(user, "toml"), user, expected.command);
+    checkHooks(await document(user, "toml"), user, options, canonical);
     const registry = await document(path.join(home, "plugins/installed.json"), "json");
     if (registry) {
         if (!Array.isArray(registry.plugins) || registry.plugins.length > 4096)
@@ -79,9 +99,12 @@ export async function assertHookInputIntegrity(home, env, options) {
                 continue;
             if (typeof plugin?.root !== "string" || !path.isAbsolute(plugin.root))
                 refuse("Invalid enabled plugin root.");
-            await checkPlugin(plugin.root);
+            await checkPlugin(plugin.root, options);
         }
     }
+    // The earlier web rows only load user and enabled plugin hooks.
+    if (!options.strictLocalContext)
+        return;
     const policyFile = path.join(managedRoot, "policy.toml");
     const policy = await document(policyFile, "toml");
     const hookPolicy = policy?.hooks;
@@ -93,7 +116,7 @@ export async function assertHookInputIntegrity(home, env, options) {
             .filter(name => name.endsWith(".toml")).map(name => path.join(fragments, name))];
     for (const file of configs) {
         const config = await document(file, "toml");
-        checkHooks(config, file);
+        checkHooks(config, file, options);
         if (!options.requireSafeDefaults)
             continue;
         for (const [key, value] of Object.entries(config ?? {})) {
@@ -105,5 +128,5 @@ export async function assertHookInputIntegrity(home, env, options) {
     }
     const managedPlugins = path.join(managedRoot, "plugins");
     for (const name of await entries(managedPlugins))
-        await checkPlugin(path.join(managedPlugins, name));
+        await checkPlugin(path.join(managedPlugins, name), options);
 }

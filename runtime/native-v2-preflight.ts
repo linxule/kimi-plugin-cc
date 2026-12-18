@@ -670,6 +670,7 @@ export async function scanSessionJournalsForPlan(
 
 export interface NativeV2PreflightOptions {
   readonly kimiHome: string;
+  readonly swarmMaxConcurrency?: number;
   readonly env: Readonly<NodeJS.ProcessEnv>;
   /** Present only when the plan will resume an existing kimi session. */
   readonly resumeSessionId?: string;
@@ -731,7 +732,11 @@ export async function assertNativeV2Preflight(
   const stage = options.stage ?? "native-v2.preflight";
   const configPath = kimiCodeConfigPath(options.kimiHome);
   const strictLocalContext = kimiReleaseHas(options.release?.kimiVersion, "strict-local-context");
-  if (strictLocalContext) await assertHookInputIntegrity(options.kimiHome, options.env, {
+  const parallelSwarm = (options.swarmMaxConcurrency ?? 0) > 1 &&
+    (options.release?.operationKind === "swarm" || options.release?.operationKind === "swarm-write");
+  if (strictLocalContext || parallelSwarm) await assertHookInputIntegrity(options.kimiHome, options.env, {
+    strictLocalContext,
+    parallelSwarm,
     requireSafeDefaults: !certifiedPrintLaunchHas(options, "local-environment"),
   });
 

@@ -17,19 +17,19 @@ import { MCP_TOOL_DEFINITIONS } from "../../runtime/mcp/operations.js";
 // runtime; these literals pin what each capability means under the >= 2.8.0
 // rolling compatibility floor.
 const EXPECTED: Record<KimiReleaseCapability, string[]> = {
-  "hook-schema": ["2.8.0", "2.8.1", "2.9.0", "2.9.1", "2.10.0"],
-  "hook-config-watch": ["2.10.0"],
-  "acp-preparation": ["2.9.0", "2.9.1", "2.10.0"],
-  "strict-local-context": ["2.9.0", "2.9.1", "2.10.0"],
-  "text-block-result": ["2.9.0", "2.9.1", "2.10.0"],
+  "hook-schema": ["2.8.0", "2.8.1", "2.9.0", "2.9.1", "2.10.0", "2.10.1"],
+  "hook-config-watch": ["2.10.0", "2.10.1"],
+  "acp-preparation": ["2.9.0", "2.9.1", "2.10.0", "2.10.1"],
+  "strict-local-context": ["2.9.0", "2.9.1", "2.10.0", "2.10.1"],
+  "text-block-result": ["2.9.0", "2.9.1", "2.10.0", "2.10.1"],
   "web-preactivation": ["2.8.0", "2.8.1"],
-  "local-environment": ["2.8.0", "2.8.1", "2.9.0", "2.9.1", "2.10.0"],
+  "local-environment": ["2.8.0", "2.8.1", "2.9.0", "2.9.1", "2.10.0", "2.10.1"],
   "agent-state": ["2.8.0", "2.8.1"],
   "modern-ws-control": ["2.8.0", "2.8.1"],
-  "bounded-swarm": ["2.8.0", "2.8.1", "2.9.0", "2.9.1", "2.10.0"],
+  "bounded-swarm": ["2.8.0", "2.8.1", "2.9.0", "2.9.1", "2.10.0", "2.10.1"],
   "web-json-ready": ["2.8.0", "2.8.1"],
-  "print-cancels-plan": ["2.8.0", "2.8.1", "2.9.0", "2.9.1", "2.10.0"],
-  "parse-rejects-invalid-arguments": ["2.9.1", "2.10.0"],
+  "print-cancels-plan": ["2.8.0", "2.8.1", "2.9.0", "2.9.1", "2.10.0", "2.10.1"],
+  "parse-rejects-invalid-arguments": ["2.9.1", "2.10.0", "2.10.1"],
 };
 
 describe("kimi-releases table (>= 2.8.0 floor)", () => {
@@ -55,7 +55,7 @@ describe("kimi-releases table (>= 2.8.0 floor)", () => {
 
   test("all certified >= 2.8.0 releases are full-scope", () => {
     expect(kimiVersionsInScope("non-swarm")).toEqual([]);
-    expect(kimiVersionsInScope("all")).toEqual(["2.8.0", "2.8.1", "2.9.0", "2.9.1", "2.10.0"]);
+    expect(kimiVersionsInScope("all")).toEqual(["2.8.0", "2.8.1", "2.9.0", "2.9.1", "2.10.0", "2.10.1"]);
     expect(kimiVersionsInScope("all")).toHaveLength(KIMI_V2_RELEASES.length);
   });
 
@@ -101,7 +101,9 @@ describe("kimi-releases table (>= 2.8.0 floor)", () => {
     expect(resolveKimiRelease("2.8.2")).toMatchObject({ certified: false, release: { version: "2.8.1" } });
     expect(resolveKimiRelease("2.9.2")).toMatchObject({ certified: false, release: { version: "2.9.1" } });
     expect(resolveKimiRelease("2.10.0", { strict: true })).toMatchObject({ certified: true, release: { version: "2.10.0" } });
-    expect(resolveKimiRelease("2.10.1")).toMatchObject({ certified: false, release: { version: "2.10.0" } });
+    expect(resolveKimiRelease("2.10.1", { strict: true })).toMatchObject({ certified: true, release: { version: "2.10.1" } });
+    expect(resolveKimiRelease("2.10.2")).toMatchObject({ certified: false, release: { version: "2.10.1" } });
+    expect(resolveKimiRelease("2.10.2", { strict: true })).toBeNull();
     expect(resolveKimiRelease("2.8.2", { strict: true })).toBeNull();
     expect(resolveKimiRelease("2.8.1", { strict: true })).toMatchObject({ certified: true });
     expect(resolveKimiRelease("2.8.0", { strict: true })).toMatchObject({ certified: true });
@@ -120,11 +122,11 @@ describe("kimi-releases table (>= 2.8.0 floor)", () => {
     try {
       expect(resolveKimiRelease("2.99.0")).toMatchObject({ certified: true, release: { version: "2.99.0" } });
       expect(kimiCertifiedReleaseHas("2.99.0", "bounded-swarm")).toBe(true);
-      expect(KIMI_V2_RELEASES.map((release) => release.version)).toEqual(["2.8.0", "2.8.1", "2.9.0", "2.9.1", "2.10.0"]);
+      expect(KIMI_V2_RELEASES.map((release) => release.version)).toEqual(["2.8.0", "2.8.1", "2.9.0", "2.9.1", "2.10.0", "2.10.1"]);
     } finally {
       dispose();
     }
-    expect(resolveKimiRelease("2.99.0")).toMatchObject({ certified: false, release: { version: "2.10.0" } });
+    expect(resolveKimiRelease("2.99.0")).toMatchObject({ certified: false, release: { version: "2.10.1" } });
     expect(() => registerSmokeCandidateReleaseForTests("2.7.3")).toThrow();
   });
 
@@ -133,7 +135,7 @@ describe("kimi-releases table (>= 2.8.0 floor)", () => {
     expect(formatVersionChoice(["2.8.0"])).toBe("2.8.0");
     expect(formatVersionChoice(["2.8.0", "2.8.1"])).toBe("2.8.0 or 2.8.1");
     expect(formatVersionChoice(["2.8.0", "2.8.1", "2.9.0"])).toBe("2.8.0, 2.8.1 or 2.9.0");
-    expect(formatVersionChoice(kimiVersionsWith("bounded-swarm"))).toBe("2.8.0, 2.8.1, 2.9.0, 2.9.1 or 2.10.0");
+    expect(formatVersionChoice(kimiVersionsWith("bounded-swarm"))).toBe("2.8.0, 2.8.1, 2.9.0, 2.9.1, 2.10.0 or 2.10.1");
   });
 });
 

@@ -31,6 +31,7 @@ import { describe, expect, test } from "bun:test";
 
 import stock290Pins from "./pins-2.9.0.json" with { type: "json" };
 import stock2100Pins from "./pins-2.10.0.json" with { type: "json" };
+import stock2101Pins from "./pins-2.10.1.json" with { type: "json" };
 import stock291Pins from "./pins-2.9.1.json" with { type: "json" };
 import { KIMI_V2_RELEASES, kimiVersionsWith } from "../../runtime/kimi-releases.js";
 import { PLAN_PAIR_BOOKKEEPING } from "../../runtime/native-v2-preflight.js";
@@ -226,6 +227,7 @@ const HASHES_2_8_0: Record<string, string> = {
 };
 
 const PINNED_HASHES: Record<string, Record<string, string>> = {
+  "2.10.1": stock2101Pins,
   "2.10.0": stock2100Pins,
   "2.9.1": stock291Pins,
   "2.9.0": stock290Pins,
@@ -307,6 +309,7 @@ const stock29Layout = (version: string) => versionAtLeast(version, 2, 9);
 const INVALID_ARGUMENT_RETRY: ReadonlySet<string> = new Set(["2.8.0", "2.8.1", "2.9.0"]);
 const isStock29 = SOURCE !== undefined && existsSync(SOURCE) && stock29Layout(upstreamVersion());
 const isStock210 = isStock29 && upstreamAtLeast(2, 10);
+const isStock2101 = isStock210 && upstreamVersion() === "2.10.1";
 const providerErrors = isStock210 ? "features/providerCatalog/catalog" : isStock29 ? "provider-catalog" : "llm-adapter/contract";
 const lifecyclePath = (version: string) => stock29Layout(version)
   ? `${CORE}/project/sessionLifecycle/sessionLifecycleService.ts`
@@ -332,6 +335,21 @@ suite("native-v2 tag scan (>= 2.8.0 floor): the no-plan construction holds at th
     expect(create).toContain("environmentId: 'local'");
     expect(create).toContain("this.activateSession(meta.id)");
     expect(create).not.toContain(".prompt(");
+    if (isStock2101) {
+      orderedIndexes(create, [
+        "await this.ensureAuthed()", "this.klient.global.sessions.create({",
+        "environmentId: 'local'", "sessionId: meta.id", "this.activateSession(meta.id)",
+      ], "owned ACP session");
+      const wire = sliceBetween(server, "private async wireSession(", "private async activateSession(");
+      expect(wire).toContain("const session = this.klient.session(sessionId);");
+      expect(wire).toContain("await this.bindDefaultModel(session.agent('main'));");
+      expect(server).toContain("this.sessions.set(sessionId, acpSession);");
+      const start = read(`${ACP}/start.ts`);
+      const bus = sliceBetween(start, "resolveMainAgentBus: (sessionId) => {", "resolveServer(server);");
+      expect(bus).toContain("const session = getLiveSessionById(core.accessor, sessionId);");
+      expect(bus).toContain("session?.accessor.get(IAgentLifecycleService).handleOf(MAIN_AGENT_ID)?.accessor.get(IEventBus)");
+      expect(read(`${ACP}/session.ts`)).toContain("const bus = this.resolveMainAgentBus(this.sessionId);");
+    }
     expect(server).toContain("await this.klient.session(params.sessionId).close()");
     expect(read(`${CORE}/features/swarm/agent/swarm.ts`)).toContain("SWARM_MODE_ENV = 'KIMI_CODE_SWARM'");
     expect(read(`${CORE}/session/workspaceContext/workspaceRoots.ts`)).toContain("session.environmentCwd ?? projectRoot ?? session.cwd");
@@ -433,13 +451,16 @@ suite("native-v2 tag scan (>= 2.8.0 floor): the no-plan construction holds at th
     const snapshot = broadcaster.indexOf("this.sendAgentLists(state, target, added);");
     expect(accepted).toBeGreaterThan(-1);
     expect(snapshot).toBeGreaterThan(accepted);
-    expect(read(`${KAP}/routes/environment.ts`)).toContain("path: '/sessions/{session_id}/environment'");
+    // 2.10.1 removed the REST binding route. The plugin uses owned local ACP
+    // on that row; retain the route check on every earlier tag.
+    if (!isStock2101) expect(read(`${KAP}/routes/environment.ts`)).toContain("path: '/sessions/{session_id}/environment'");
     const start = read(`${KAP}/start.ts`);
     expect(start).toContain("extractWsBearerToken(req.headers['sec-websocket-protocol'])");
-    expect(start).toContain("ok = await validateCredential(candidate)");
-    expect(start.indexOf("ok = await validateCredential(candidate)")).toBeLessThan(
-      start.indexOf("wss.handleUpgrade(req, socket, head"),
-    );
+    orderedIndexes(start, [
+      "ok = await validateCredential(candidate)",
+      ...(isStock2101 ? ["if (!ok)", "401 Unauthorized", "return;", "await proxyHostWebSocket("] : []),
+      isStock2101 ? "wssV1.handleUpgrade(req, socket, head" : "wss.handleUpgrade(req, socket, head",
+    ], "authenticate before WebSocket upgrade");
   });
 
   test("JSON bootstrap and meta preserve authenticated direct-subscription discovery", () => {
@@ -1196,7 +1217,23 @@ boundedSwarmSuite("exact bounded-swarm source premises (>= 2.8.0)", () => {
     expect(completion).toContain("const shouldQueue = this.shouldQueueTaskNotification?.(slot.handler.taskId) ?? true;");
     expect(completion).toContain("this.mailbox.queue([message]);");
     expect(completion).toContain(`if (drained && !this.resetting${isStock210 ? " && !this.quiescingForClose" : ""}) this.held = false;`);
-    expect(loop).toContain("return this.normal.length > 0 || this.notifyEntries.length > 0;");
+    if (isStock2101) {
+      expect(loop).toContain("this.outbox.push(...messages.map((message) => ({ message, steer: false })));");
+      expect(loop).toContain("return this.normal.length > 0 || this.outbox.length > 0;");
+      expect(loop).toContain("return this.promptTurn(id, 'notify', head!.message");
+      const close = section(loop, "private async runQuiesceAndClose(", "private isCurrent(");
+      orderedIndexes(close, [
+        "this.quiescingForClose = true;", "this.requestAbort(turn, reason, false);",
+        "this.mailbox.cancelAll();", "this.actor.waitForIdle()", "this.mailbox.cancelAll();", "await this.close();",
+      ], "stop scheduling before abort and discard late notifications before close");
+      const shutdown = section(loop, "private closeRuntime(", "private closeTurn(");
+      orderedIndexes(shutdown, [
+        "this.mailbox.clearTriggers();", "this.closeDetached();", "await Promise.all([",
+        "turn?.machine.done", "this.detachedCloseWaiters.add(resolve);",
+      ], "wait for the turn and detached slots during shutdown");
+    } else {
+      expect(loop).toContain("return this.normal.length > 0 || this.notifyEntries.length > 0;");
+    }
     const onSchedule = section(loop, "onSchedule: (ctrl) => {", "onClose: (ctrl) =>");
     expect(onSchedule).toContain(`if (ctrl.state.status !== 'idle' || this.hasPendingCompletions${isStock210 ? " || !this.schedulingAllowed()" : ""}) return;`);
     if (isStock210) expect(loop).toContain("return this.activeHold?.kind !== 'quiescence' && this.gates.size === 0 && !this.quiescingForClose;");
@@ -1219,6 +1256,16 @@ boundedSwarmSuite("exact bounded-swarm source premises (>= 2.8.0)", () => {
       `${CORE}/session/subagent/runAgentTurn.ts`,
     ]);
     expect(read(`${CORE}/agent/task/taskOutput.ts`)).toContain("source: 'async-tool'");
+  });
+
+  test("a blocking Stop hook can reschedule a child outside its wave", () => {
+    const hooks = read(`${CORE}/features/externalHooks/agent/agentExternalHooksService.ts`);
+    const stop = sliceBetween(hooks, "private async runStop(", "this.loop.notify({");
+    expect(stop).toContain("this.runner.triggerBlock('Stop'");
+    expect(stop).not.toContain("matcherValue:");
+    const matcher = read(`${CORE}/features/externalHooks/internal/matchHooks.ts`);
+    expect(matcher).toContain("if (value === undefined) return '';");
+    expect(matcher).toContain("return new RegExp(pattern).test(value);");
   });
 
   test("native TaskStop disablement prevents explicit and timeout-triggered Bash detachment", () => {
@@ -1245,7 +1292,21 @@ boundedSwarmSuite("exact bounded-swarm source premises (>= 2.8.0)", () => {
     expect(policy).toContain("this.ready = this.load();");
     expect(policy).toContain("const stored = await this.store.get<SessionToolPolicyState>(this.scope, STATE_KEY);");
     expect(policy).toContain("this.state = { disabledTools: [...new Set(stored.disabledTools)] };");
-    expect(policy).toContain("LifecycleScope.Session,\n  ISessionToolPolicy,");
+    if (isStock2101) {
+      const composition = read(`${CORE}/app/composition/defaultComposition.ts`);
+      expect(read(`${CORE}/app/composition/bootstrap.ts`)).toContain("servicesByScope: createDefaultScopedServices(options)");
+      expect(composition).toContain("return collectModules(defaultComposition(options).modules);");
+      expect(composition).toContain("permissionModule(),");
+      expect(composition).toContain("storageModule({ homeDir: options.homeDir })");
+      expect(read(`${CORE}/app/composition/module.ts`)).toContain("[LifecycleScope.Session]: forScope((module) => module.session)");
+      const permissions = read(`${CORE}/app/composition/modules/permission.ts`);
+      expect(section(permissions, "session: (add) => {", "agent: (add) => {")).toContain(
+        "add(ISessionToolPolicy, SessionToolPolicyService, ScopeActivation.OnScopeCreated, 'sessionToolPolicy');",
+      );
+      expect(permissions).toContain("add(IAgentToolPolicyService, AgentToolPolicyService, ScopeActivation.OnScopeCreated, 'toolPolicy');");
+    } else {
+      expect(policy).toContain("LifecycleScope.Session,\n  ISessionToolPolicy,");
+    }
     const lifecycle = read(lifecyclePath(upstreamVersion()));
     expect(lifecycle).toContain("await handle.accessor.get(ISessionToolPolicy).ready;");
     const agentPolicy = read(`${CORE}/agent/toolPolicy/toolPolicyService.ts`);
@@ -1271,9 +1332,9 @@ boundedSwarmSuite("exact bounded-swarm source premises (>= 2.8.0)", () => {
     const coreWrite = section(backend, "async write(", "async writeStream(");
     expect(coreWrite).toContain("const filePath = this.pathFor(scope, key);");
     expect(coreWrite).toContain("await atomicWrite(filePath, data, undefined, this.fileMode, options.signal);");
-    const bootstrap = read(`${CORE}/app/bootstrap/bootstrap.ts`);
+    const bootstrap = read(isStock2101 ? `${CORE}/app/composition/modules/storage.ts` : `${CORE}/app/bootstrap/bootstrap.ts`);
     expect(bootstrap).toContain("import { FileStorageService } from '#/persistence/backends/node-fs/fileStorageService';");
-    expect(bootstrap).toContain("new SyncDescriptor(FileStorageService, [options.homeDir, 0o700, 0o600]);");
+    expect(bootstrap).toContain("new SyncDescriptor(FileStorageService, [options.homeDir, 0o700, 0o600])");
   });
 
   test("retry code preserves per-attempt settlement and cancellation", () => {
@@ -1405,6 +1466,7 @@ function sliceBetween(source: string, start: string, end: string): string {
 
 // SHA-256 of each audited `taskWaitTool.ts` for certified rows (>= 2.8.0 floor).
 const WAIT_FOR_TOOL_SOURCES: Readonly<Record<string, readonly string[]>> = {
+  "135a515a2ca081083cf070478d401e16f8e92c6a6c66d6564a7ca95d1a3634f8": ["2.10.1"],
   "fe8f52c55eb080e9e9b4cef218c527c4199da58d099148b9daba1832db0e3cca": ["2.9.0", "2.9.1", "2.10.0"],
   "2b6c62a2fc611c6bf27f998d76d3de98f072dde83e91e1fb4ea09fd9aa42dc35": ["2.8.0", "2.8.1"],
 };

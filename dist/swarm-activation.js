@@ -152,6 +152,9 @@ async function prepareLifecycleSpawn(options, failureCode) {
             env: options.env,
             expectedExecutionRoot: options.cwd,
             stage: "swarm-activation.pre-spawn",
+            // Deactivation starts no turn. A newly configured Stop hook must not
+            // strand an already activated web session when print refuses to start.
+            swarmMaxConcurrency: failureCode === "SWARM_ACTIVATION_FAILED" ? options.swarmMaxConcurrency : undefined,
             release: options.executionPlan,
         });
     }

@@ -34,22 +34,41 @@ async function entries(dir: string): Promise<string[]> {
   return names;
 }
 
-function checkHooks(data: Record<string, unknown> | undefined, source: string, canonical?: string) {
+interface HookPolicyOptions {
+  managedRoot?: string;
+  requireSafeDefaults: boolean;
+  strictLocalContext: boolean;
+  parallelSwarm: boolean;
+}
+
+// Stop has no matcher value. Upstream tests the empty string and ignores
+// invalid regular expressions. A blocking result can restart a retired worker.
+function matchesStop(matcher: unknown): boolean {
+  if (typeof matcher !== "string") return true;
+  try { return new RegExp(matcher).test(""); }
+  catch { return false; }
+}
+
+function checkHooks(data: Record<string, unknown> | undefined, source: string, options: HookPolicyOptions, canonical?: string) {
   if (!data || data.hooks === undefined) return;
   if (!Array.isArray(data.hooks)) refuse("Invalid hooks list in " + source);
   for (const hook of data.hooks) {
     if (!hook || typeof hook.event !== "string") refuse("Invalid hook entry in " + source);
-    if (hook.event === "PreToolUse" && (canonical === undefined || hook.command !== canonical)) {
+    if (options.parallelSwarm && hook.event === "Stop" && matchesStop(hook.matcher)) {
+      refuse("A Stop hook can restart workers during the next wave and exceed the parallel swarm limit. " +
+        "Use --max-concurrency 1 to keep this hook: " + source);
+    }
+    if (options.strictLocalContext && hook.event === "PreToolUse" && (canonical === undefined || hook.command !== canonical)) {
       refuse("Another PreToolUse hook can change arguments after the plugin checks them: " + source);
     }
   }
 }
 
-async function checkPlugin(root: string) {
+async function checkPlugin(root: string, options: HookPolicyOptions) {
   for (const manifest of ["kimi.plugin.json", ".kimi-plugin/plugin.json"]) {
     const file = path.join(root, manifest);
     const data = await document(file, "json");
-    if (data) { checkHooks(data, file); return; }
+    if (data) { checkHooks(data, file, options); return; }
   }
 }
 
@@ -57,23 +76,29 @@ async function checkPlugin(root: string) {
  * Inspect only the layers that can affect our guarantees. Never modify organization policy.
  */
 export async function assertHookInputIntegrity(home: string, env: NodeJS.ProcessEnv,
-  options: { managedRoot?: string; requireSafeDefaults: boolean }): Promise<void> {
+  options: HookPolicyOptions): Promise<void> {
   const managedRoot = options.managedRoot ?? (process.platform === "darwin" ? "/Library/Application Support/Kimi/Code" :
     process.platform === "win32" ? "C:\\Program Files\\Kimi\\Code" : "/etc/kimi/code");
-  const expected = tryBuildExpectedHookCommand(env);
-  if ("error" in expected) refuse("Cannot identify the managed hook command.");
+  let canonical: string | undefined;
+  if (options.strictLocalContext) {
+    const expected = tryBuildExpectedHookCommand(env);
+    if ("error" in expected) refuse("Cannot identify the managed hook command.");
+    canonical = expected.command;
+  }
   const user = path.join(home, "config.toml");
-  checkHooks(await document(user, "toml"), user, expected.command);
+  checkHooks(await document(user, "toml"), user, options, canonical);
   const registry = await document(path.join(home, "plugins/installed.json"), "json");
   if (registry) {
     if (!Array.isArray(registry.plugins) || registry.plugins.length > 4096) refuse("Invalid installed plugin registry.");
     for (const plugin of registry.plugins) {
       if (plugin?.enabled === false) continue;
       if (typeof plugin?.root !== "string" || !path.isAbsolute(plugin.root)) refuse("Invalid enabled plugin root.");
-      await checkPlugin(plugin.root);
+      await checkPlugin(plugin.root, options);
     }
   }
 
+  // The earlier web rows only load user and enabled plugin hooks.
+  if (!options.strictLocalContext) return;
   const policyFile = path.join(managedRoot, "policy.toml");
   const policy = await document(policyFile, "toml");
   const hookPolicy = policy?.hooks as Record<string, unknown> | undefined;
@@ -85,7 +110,7 @@ export async function assertHookInputIntegrity(home: string, env: NodeJS.Process
     .filter(name => name.endsWith(".toml")).map(name => path.join(fragments, name))];
   for (const file of configs) {
     const config = await document(file, "toml");
-    checkHooks(config, file);
+    checkHooks(config, file, options);
     if (!options.requireSafeDefaults) continue;
     for (const [key, value] of Object.entries(config ?? {})) {
       const domain = key.replace(/_([a-z])/g, (_, c: string) => c.toUpperCase());
@@ -95,5 +120,5 @@ export async function assertHookInputIntegrity(home: string, env: NodeJS.Process
     }
   }
   const managedPlugins = path.join(managedRoot, "plugins");
-  for (const name of await entries(managedPlugins)) await checkPlugin(path.join(managedPlugins, name));
+  for (const name of await entries(managedPlugins)) await checkPlugin(path.join(managedPlugins, name), options);
 }

@@ -382,6 +382,9 @@ describe("swarm web lifecycle", () => {
         KIMI_PLUGIN_CC_WORKSPACE_ROOT: fixture.cwd,
       });
 
+      // A late Stop hook prevents another wave, not cleanup of this session.
+      await writeFile(path.join(fixture.home, "config.toml"), '[[hooks]]\nevent = "Stop"\ncommand = "observer"\n');
+      await expect(preactivateSwarmSession(options)).rejects.toMatchObject({ code: "KIMI_HOOK_POLICY_CONFLICT" });
       await deactivateSwarmSession({ ...options, ...identity });
       const fullLog = await readLog(fixture);
       expect(spawns(fullLog)).toHaveLength(2);

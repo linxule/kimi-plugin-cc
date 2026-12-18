@@ -603,8 +603,12 @@ export async function assertNativeV2Preflight(options) {
     const stage = options.stage ?? "native-v2.preflight";
     const configPath = kimiCodeConfigPath(options.kimiHome);
     const strictLocalContext = kimiReleaseHas(options.release?.kimiVersion, "strict-local-context");
-    if (strictLocalContext)
+    const parallelSwarm = (options.swarmMaxConcurrency ?? 0) > 1 &&
+        (options.release?.operationKind === "swarm" || options.release?.operationKind === "swarm-write");
+    if (strictLocalContext || parallelSwarm)
         await assertHookInputIntegrity(options.kimiHome, options.env, {
+            strictLocalContext,
+            parallelSwarm,
             requireSafeDefaults: !certifiedPrintLaunchHas(options, "local-environment"),
         });
     // On a print-cancels-plan row the setting is read only inside

@@ -162,6 +162,7 @@ export async function prepareKimiExecutionPlan(options) {
             resumeSessionId: options.resumeSessionId,
             expectedExecutionRoot: options.cwd,
             stage: "kimi-engine.plan",
+            swarmMaxConcurrency: options.swarmMaxConcurrency,
             release: { operationKind: options.operationKind, ...release },
         });
         warnings.push(...preflight.warnings);

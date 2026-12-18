@@ -2,6 +2,13 @@
 
 Release notes for notable plugin changes. Published tags and GitHub Releases never change.
 
+## 3.1.9 — 2026-12-18
+
+- Certify stock [Kimi Code 2.10.1](docs/upstream-2.10.1-certification.md) for all seven operations. Explicit `setup --install-kimi` selects 2.10.1; existing pins do not change.
+- Parallel swarms refuse matching external `Stop` hooks because a delayed block can restart a worker during the next wave. Use `--max-concurrency 1` to keep the hook.
+
+The bundled hook now includes the 2.10.1 release row. After updating, run `setup` once to refresh the hook. This does not upgrade the CLI.
+
 ## 3.1.8 — 2026-12-12
 
 - Certify stock [Kimi Code 2.10.0](docs/upstream-2.10.0-certification.md) for all seven operations. Explicit `setup --install-kimi` now selects 2.10.0. Existing installs stay pinned.

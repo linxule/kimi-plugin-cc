@@ -98,6 +98,7 @@ export interface KimiExecutionPlan {
 
 export interface PrepareKimiExecutionPlanOptions {
   readonly operationKind: KimiOperationKind;
+  readonly swarmMaxConcurrency?: number;
   readonly cwd: string;
   readonly env: NodeJS.ProcessEnv;
   /**
@@ -279,6 +280,7 @@ export async function prepareKimiExecutionPlan(
       resumeSessionId: options.resumeSessionId,
       expectedExecutionRoot: options.cwd,
       stage: "kimi-engine.plan",
+      swarmMaxConcurrency: options.swarmMaxConcurrency,
       release: { operationKind: options.operationKind, ...release },
     });
     warnings.push(...preflight.warnings);

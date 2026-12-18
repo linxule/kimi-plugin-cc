@@ -110,7 +110,10 @@ export async function startScriptedWriteProvider(options: ScriptedWriteProviderO
         ? "Managed denial recorded."
         : `The goal is to create ${fileNames.length} smoke file(s). Previous Write attempts were denied by the managed hook. Continue the next required Write attempt.`;
       const id = finalResponse ? "chatcmpl-final" : "chatcmpl-write";
-      const usage = { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 };
+      // Synthetic usage must grow with history: 2.10.1 uses the last reported
+      // total to trigger auto-compaction. This is a fixture estimate, not a tokenizer.
+      const promptTokens = Math.ceil(bodyBytes / 4);
+      const usage = { prompt_tokens: promptTokens, completion_tokens: 1, total_tokens: promptTokens + 1 };
       const events = finalResponse
         ? [
             { id, object: "chat.completion.chunk", created: 1, model: "scripted-write-control", choices: [{ index: 0, delta: { role: "assistant", content: responseText }, finish_reason: null }] },

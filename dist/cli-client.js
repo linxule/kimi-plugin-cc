@@ -78,6 +78,7 @@ export async function runCliPrompt(opts) {
             resumeSessionId: opts.resumeSessionId,
             expectedExecutionRoot: opts.trustedWorkspaceRoot ?? opts.cwd,
             stage: "cli-client.spawn",
+            swarmMaxConcurrency: opts.swarmMaxConcurrency,
             release: opts.executionPlan,
         });
     }
