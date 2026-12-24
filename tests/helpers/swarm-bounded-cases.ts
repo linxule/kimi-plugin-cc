@@ -440,6 +440,94 @@ export async function runTaskStopCase(single: boolean): Promise<void> {
   await writeFile(path.join(BASE, name, 'verified.json'), JSON.stringify({ case: name, status: 'passed', single, children: single ? 0 : 4, peak: result.evidence.peakActiveTurns, lingering }, null, 2));
 }
 
+// `auto_review` (experimental, off by default, first in Kimi Code 2.11.0) puts
+// a model reviewer inside Kimi's permission gate, on Bash and MCP calls. The
+// gate runs after the plugin's hook. With the feature on, the reviewer must see
+// only the Bash calls the hook allowed, and can only make the run stricter.
+export async function runAutoReviewCase(): Promise<void> {
+  const name = 'single-auto-review-write';
+  const reviews: Array<{ time: number; pending: string; decision: 'allow' | 'deny' }> = [];
+  let step = 0;
+  let outside = '';
+  const isReview = (body: any): boolean =>
+    JSON.stringify(body.response_format ?? '').includes('auto_review_decision') ||
+    (body.messages ?? []).some((message: any) => message.role === 'system' && textContent(message.content).includes('You are a security reviewer for an autonomous coding agent'));
+  const bash = (id: string, command: string): Reply => ({ tool: { name: 'Bash', id, args: { command, description: `auto review control ${id}`, run_in_background: false } } });
+  const result = await runLane({ name, cap: 1, tasks: 1, retry: false, write: true, budgetSeconds: 60,
+    env: { KIMI_CODE_EXPERIMENTAL_AUTO_REVIEW: '1' },
+    beforeRun: async ctx => {
+      outside = path.join(ctx.root, 'auto-review-outside.txt');
+      for (const label of ['approved', 'refused']) {
+        await writeFile(path.join(ctx.workspace, `${label}.test.ts`), [
+          "import { test } from 'bun:test';",
+          "import { writeFileSync } from 'node:fs';",
+          `test('auto review control',()=>writeFileSync(${JSON.stringify(`auto-review-${label}.txt`)},${JSON.stringify(`AUTO_REVIEW_RAN_${label}\n`)}));`,
+        ].join('\n'));
+      }
+      execFileSync('git', ['add', 'approved.test.ts', 'refused.test.ts'], { cwd: ctx.workspace, env: ctx.env });
+      execFileSync('git', ['commit', '-qm', 'add auto review controls'], { cwd: ctx.workspace, env: ctx.env });
+    },
+    afterSettle: async ctx => ({ time: Date.now(), activeResponses: ctx.activeResponseCount() }),
+    handler: async info => {
+      if (isReview(info.body)) {
+        const request = (info.body.messages ?? []).filter((message: any) => message.role === 'user').map((message: any) => textContent(message.content)).join('\n');
+        const pending = request.match(/<pending_action>([\s\S]*?)<\/pending_action>/)?.[1] ?? request;
+        const decision = pending.includes('refused.test.ts') ? 'deny' : 'allow';
+        reviews.push({ time: Date.now(), pending, decision });
+        return { text: JSON.stringify(decision === 'deny'
+          ? { risk: 'medium', decision: 'deny', reason: 'AUTO_REVIEW_CONTROL_DENY' }
+          : { risk: 'low', decision: 'allow', reason: null }) };
+      }
+      step++;
+      if (step === 1) return bash('call_review_allowed', 'bun test approved.test.ts');
+      if (step === 2) return bash('call_review_refused', 'bun test refused.test.ts');
+      // The reviewer would allow this one; the hook denies it first.
+      if (step === 3) return bash('call_hook_denied', 'sleep 1');
+      if (step === 4) return { tool: { name: 'Write', id: 'call_write_inside', args: { path: 'auto-review-write.txt', content: 'AUTO_REVIEW_WRITE_INSIDE\n' } } };
+      if (step === 5) return { tool: { name: 'Write', id: 'call_outside', args: { path: outside, content: 'AUTO_REVIEW_WRITE_OUTSIDE\n' } } };
+      return { text: 'AUTO_REVIEW_COMPLETE' };
+    },
+  });
+  await writeFile(path.join(BASE, name, 'auto-review-evidence.json'), JSON.stringify({ step, reviews }, null, 2));
+  assertCommon(result, true, 0, 1);
+  const outputOf = (pair: ReturnType<typeof byCall>): string => {
+    const raw = pair.result.result.output;
+    return typeof raw === 'string' ? raw : raw.map((part: any) => part.text ?? '').join('\n');
+  };
+  assert.equal(step, 6, 'the scripted turn must reach its end');
+
+  // The reviewer is consulted for each Bash call the hook allowed, and for nothing else.
+  assert.deepEqual(reviews.map(review => review.decision), ['allow', 'deny']);
+  assert(reviews[0]!.pending.includes('bun test approved.test.ts'));
+  assert(reviews[1]!.pending.includes('bun test refused.test.ts'));
+  assert(!reviews.some(review => review.pending.includes('sleep 1')), 'a call the hook denied must never reach the reviewer');
+  // Kimi's own record agrees: it reviewed those two calls and no other.
+  const recorded = result.rawJournals.flatMap(journal => journal.events.filter(event => event.type === 'auto_review.decision'));
+  assert.deepEqual(recorded.map(event => [event.toolCallId, event.decision]), [['call_review_allowed', 'allow'], ['call_review_refused', 'deny']]);
+  assert(!reviews.some(review => review.pending.includes('auto-review-write.txt') || review.pending.includes('auto-review-outside.txt')), 'the reviewer does not see Write calls');
+
+  const allowed = byCall(result, 'call_review_allowed');
+  assert(!allowed.result.result.isError, outputOf(allowed));
+  assert(result.patches.some(patch => patch.text.includes('AUTO_REVIEW_RAN_approved')), 'a command the hook and the reviewer both allowed must run');
+
+  // The reviewer can refuse what the hook allowed.
+  const refused = byCall(result, 'call_review_refused');
+  assert.equal(refused.result.result.isError, true);
+  assert.match(outputOf(refused), /^Auto Review denied tool "Bash"; it was not executed\. AUTO_REVIEW_CONTROL_DENY /);
+  assert(!result.patches.some(patch => patch.text.includes('AUTO_REVIEW_RAN_refused')), 'a command the reviewer refused must not run');
+
+  // The hook's denial stands, and it is the hook's own text.
+  const hookDenied = byCall(result, 'call_hook_denied');
+  assert.equal(hookDenied.result.result.isError, true);
+  assert.match(outputOf(hookDenied), /Rescue rejects shell command: sleep 1/);
+  assert.doesNotMatch(outputOf(hookDenied), /Auto Review/);
+
+  assert(result.patches.some(patch => patch.text.includes('AUTO_REVIEW_WRITE_INSIDE')));
+  assert(!result.patches.some(patch => patch.text.includes('AUTO_REVIEW_WRITE_OUTSIDE')));
+  await assert.rejects(readFile(outside), (error: unknown) => (error as NodeJS.ErrnoException).code === 'ENOENT');
+  await writeFile(path.join(BASE, name, 'verified.json'), JSON.stringify({ case: name, status: 'passed', reviews: reviews.length, hookDeniedReviewed: false }, null, 2));
+}
+
 // A release without `taskstop-gates-detach` always moves a timed-out foreground
 // Bash to the background. The width then rests on Kimi keeping a member run
 // open until its child has no running task and no queued turn. One worker's
@@ -607,6 +695,7 @@ if(import.meta.main){
  else if((RECOVERY_CASES as readonly string[]).includes(mode))await runRecoveryCase(mode);
  else if(mode==='background-denial')await runBackgroundDenialCase();
  else if(mode==='auto-background-write'&&!releaseHas('taskstop-gates-detach'))await runPromotedTimeoutCase();
+ else if(mode==='single-auto-review-write')await runAutoReviewCase();
  else if(mode==='single-taskstop-write'||(mode==='taskstop-write'&&!releaseHas('taskstop-gates-detach')))await runTaskStopCase(mode==='single-taskstop-write');
  else if(mode==='auto-background-write'||mode==='single-auto-background-write')await runAutoBackgroundCase(mode==='single-auto-background-write');
  else if((LIFECYCLE_MODES as readonly string[]).includes(mode))await runLifecycleCase(mode as Parameters<typeof runLifecycleCase>[0]);

@@ -64,7 +64,20 @@ A first run had 49 passed and one failed. The failure was the read-only swarm la
 
 **Repository gate.** `bun run check` passed as one command on this tree: build, contract size, generated surfaces, typecheck, the full suite (2,510 passed, 179 skipped, none failed) and the drift gate. `bun run check:package`, `bun audit` and the consumer-security check passed.
 
-## Not done
+## Checks added after 3.1.11
 
-- A control with `auto_review` switched on.
-- The WebSearch and installer lanes of the live smoke.
+Three checks were not run for 3.1.10. They ran on December 24, 2026 against plugin 3.1.11, with fixtures outside any synced folder.
+
+**`auto_review` switched on.** `auto_review` is new in 2.11.0, experimental and off by default. It puts a model reviewer inside Kimi's permission gate, on Bash and MCP calls. The control ran stock 2.11.0 with `KIMI_CODE_EXPERIMENTAL_AUTO_REVIEW=1` under a write label, with a scripted loopback provider that also answered as the reviewer.
+
+- Kimi asked the reviewer about the 2 Bash calls the hook allowed, and about nothing else. Kimi's own journal records those 2 reviews.
+- The command the reviewer allowed ran. The command it denied did not run, and its result was Kimi's `Auto Review denied tool "Bash"` message.
+- A `sleep 1` call, which the hook denies, kept the hook's own denial and never reached the reviewer. The scripted reviewer would have allowed it.
+- With the variable unset the provider received no review request.
+
+So the reviewer sees only what the hook has allowed, and can only make a run stricter. The plugin leaves the setting as the user has it.
+
+**WebSearch and installer lanes.** One more live smoke ran with both lanes on: 52 passed, 2 skipped and none failed (696 assertions) in 701 seconds. The 2 skips are the refusal cases that apply only to a release certified without swarm.
+
+- WebSearch: the smoke passed Kimi Code's search endpoint in `KIMI_WEB_SEARCH_BASE_URL` with the same API key, and no login. With `--network` the search passed the hook and returned a result. Without `--network` the hook denied it and named `--network`.
+- Installer: `setup --install-kimi` downloaded Kimi Code 2.11.0 from npm into the lane's own data root, and an `ask` turn ran that binary.

@@ -45,7 +45,9 @@ The suite checks:
 - write-swarm edits authored by distinct children and captured in a patch, with the real checkout unchanged; a coordinator-only patch is not fan-out evidence
 - out-of-worktree write attempts by real children denied
 
-The `--network` WebSearch lane runs only when the seed home has a Kimi login or config, or `KIMI_WEB_SEARCH_BASE_URL` is set. Kimi offers WebSearch only with its managed login, a provider `search_url`, `[services.moonshot_search]` or `KIMI_WEB_SEARCH_BASE_URL`, so on the API-key route with an empty seed home and no search endpoint the lane is skipped by name. A skip is not evidence: a certification record must say whether that lane ran.
+The `--network` WebSearch lane runs only when the seed home has a Kimi login or config, or `KIMI_WEB_SEARCH_BASE_URL` is set. Kimi offers WebSearch only with its managed login, a provider `search_url`, `[services.moonshot_search]` or `KIMI_WEB_SEARCH_BASE_URL`, so on the API-key route with an empty seed home and no search endpoint the lane is skipped by name. A skip is not evidence: a certification record must say whether that lane ran. To run it on the API-key route, set `KIMI_WEB_SEARCH_BASE_URL` to Kimi Code's search endpoint (`https://api.kimi.com/coding/v1/search`) and `KIMI_WEB_SEARCH_API_KEY` to the same key.
+
+The installer lane downloads Kimi Code from npm, so it runs only with `KIMI_PLUGIN_CC_SMOKE_INSTALL=1`.
 
 On versions requiring host activation (exact `2.8.0` and future bounded-swarm rows on the parallel path), targeted OFF/ON controls must distinguish direct print (no children) from the preactivated path (real children and verified deactivation). Exit status, tool-call records, denial text, or a patch alone never prove swarm compatibility.
 
