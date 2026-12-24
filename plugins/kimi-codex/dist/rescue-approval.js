@@ -245,9 +245,41 @@ export async function evaluateRescueHookRequest(workspaceRoot, toolName, toolInp
             };
         }
     }
+    if (toolName === "TaskStop")
+        return taskStopDecision(toolInput);
     return {
         decision: "deny",
-        reason: `rescue does not allow tool "${toolName}" — only Bash, Write, Edit, MultiEdit (with allowlist checks) and read-only tools are permitted.`,
+        reason: `rescue does not allow tool "${toolName}" — only Bash, Write, Edit, MultiEdit (with allowlist checks), TaskStop on the caller's own shell command and read-only tools are permitted.`,
+    };
+}
+/**
+ * kimi-code names a task after the tool call that owns it: the tool's name in
+ * lower case, a hyphen and eight base-36 characters (`generateTaskId(call.name)`,
+ * 2.8.0 to 2.11.0). Only a Bash call's task matches.
+ */
+const BASH_TASK_ID = /^bash-[0-9a-z]{8}$/;
+/**
+ * TaskStop ends a background task of the calling agent; it resolves the id
+ * through that agent's own tool executor, so it cannot reach another agent's
+ * task. A write label may end a shell command it started, which it could also
+ * have chosen not to start. Every other task stays out of reach, a swarm
+ * coordinator's workers included.
+ */
+function taskStopDecision(toolInput) {
+    const plain = isObject(toolInput) &&
+        (Object.getPrototypeOf(toolInput) === Object.prototype || Object.getPrototypeOf(toolInput) === null);
+    if (plain) {
+        const keys = Reflect.ownKeys(toolInput);
+        const { task_id: taskId, reason } = toolInput;
+        if (keys.every((key) => key === "task_id" || key === "reason") &&
+            typeof taskId === "string" && BASH_TASK_ID.test(taskId) &&
+            (reason === undefined || typeof reason === "string")) {
+            return { decision: "allow" };
+        }
+    }
+    return {
+        decision: "deny",
+        reason: 'rescue does not allow TaskStop on that task: it stops only a shell command this agent started. Pass that command\'s task_id ("bash-" and eight characters) and at most a reason.',
     };
 }
 /**

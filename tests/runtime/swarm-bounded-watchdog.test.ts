@@ -44,19 +44,25 @@ suite("bounded certification subprocess watchdog",()=>{
   const probe=await probeProcessIdentity(pid);expect(probe.complete).toBe(true);expect(probe.identity).toBeUndefined();
  },10000);
  test("keeps discovering from an owned descendant after the runner exits",async()=>{
+  // The anchor starts its child only once the runner is gone, so the order
+  // under test does not depend on how fast either process boots.
   const anchor=`
    const {spawn}=require('node:child_process');
+   const runner=Number(process.argv.at(-1));
    process.on('SIGTERM',()=>{});
-   setTimeout(()=>{
+   const gone=()=>{try{process.kill(runner,0);return false}catch{return true}};
+   const watch=setInterval(()=>{
+    if(!gone())return;
+    clearInterval(watch);
     const late=spawn(process.execPath,['-e',${JSON.stringify(childScript)}],{detached:true,stdio:'ignore'});
     console.log('LATE_GRANDCHILD='+late.pid);
     setTimeout(()=>process.exit(0),350);
-   },1800);
-   setInterval(()=>{},1000);
+   },25);
+   setTimeout(()=>process.exit(0),10000);
   `;
   const source=`
    const {spawn}=require('node:child_process');
-   const anchor=spawn(process.execPath,['-e',${JSON.stringify(anchor)}],{detached:true,stdio:['ignore','inherit','inherit']});
+   const anchor=spawn(process.execPath,['-e',${JSON.stringify(anchor)},String(process.pid)],{detached:true,stdio:['ignore','inherit','inherit']});
    console.log('OWNED_ANCHOR='+anchor.pid);
    process.on('SIGTERM',()=>process.exit(0));
    setInterval(()=>{},1000);
@@ -65,6 +71,36 @@ suite("bounded certification subprocess watchdog",()=>{
   expect(run.timedOut).toBe(true);expect(run.quiescent).toBe(true);
   const pid=Number(run.stdout.match(/LATE_GRANDCHILD=(\d+)/)?.[1]);expect(pid).toBeGreaterThan(0);
   expect(run.identities.some(identity=>identity.pid===pid)).toBe(true);
+  const probe=await probeProcessIdentity(pid);expect(probe.complete).toBe(true);expect(probe.identity).toBeUndefined();
+ },10000);
+ test("a process check that cannot conclude is retried, not treated as a failed case",async()=>{
+  let failed=0;
+  const run=await runOwnedCaseProcess(process.execPath,["-e",script(true)],{timeoutMs:3000,graceMs:200,killWaitMs:3000,
+   identityReader:async(pid)=>{
+    if(failed<4){failed+=1;throw new Error("process table unavailable");}
+    return (await probeProcessIdentity(pid)).identity;
+   }});
+  expect(failed).toBe(4);
+  expect(run.timedOut).toBe(false);expect(run.code).toBe(0);expect(run.quiescent).toBe(true);
+  const pid=Number(run.stdout.match(/OWNED_DESCENDANT=(\d+)/)?.[1]);expect(pid).toBeGreaterThan(0);
+  expect(run.identities.some(identity=>identity.pid===pid)).toBe(true);
+  const probe=await probeProcessIdentity(pid);expect(probe.complete).toBe(true);expect(probe.identity).toBeUndefined();
+ },10000);
+ test("follows an owned child that moves to its own process group",async()=>{
+  // Same pid and start time, new group: what a detached child looks like when
+  // it is first seen between fork and setsid.
+  const source=`
+   const {spawn}=require('node:child_process');
+   const mover=spawn('perl',['-e','select(undef,undef,undef,0.4); setpgrp(0,0); sleep 30'],{stdio:'ignore'});
+   console.log('MOVER='+mover.pid);
+   process.on('SIGTERM',()=>process.exit(0));
+   setInterval(()=>{},1000);
+  `;
+  const run=await runOwnedCaseProcess(process.execPath,["-e",source],{timeoutMs:1200,graceMs:300,killWaitMs:3000});
+  expect(run.timedOut).toBe(true);expect(run.quiescent).toBe(true);
+  const pid=Number(run.stdout.match(/MOVER=(\d+)/)?.[1]);expect(pid).toBeGreaterThan(0);
+  const seen=run.identities.filter(identity=>identity.pid===pid);
+  expect(seen.map(identity=>identity.processGroupId)).toEqual([pid]);
   const probe=await probeProcessIdentity(pid);expect(probe.complete).toBe(true);expect(probe.identity).toBeUndefined();
  },10000);
 });

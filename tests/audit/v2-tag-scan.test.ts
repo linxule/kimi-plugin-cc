@@ -1881,6 +1881,17 @@ const WAIT_FOR_TOOL_SOURCES: Readonly<Record<string, readonly string[]>> = {
   "2b6c62a2fc611c6bf27f998d76d3de98f072dde83e91e1fb4ea09fd9aa42dc35": ["2.8.0", "2.8.1"],
 };
 
+// SHA-256 of each audited `taskStopTool.ts` and `task-stop.ts` for certified rows (>= 2.8.0 floor).
+const TASK_STOP_TOOL_SOURCES: Readonly<Record<string, readonly string[]>> = {
+  "42e8d629a71a81139c6d6f447e16554ea549e14c6a452456c8aed4a36b3fd38a": ["2.11.0"],
+  "6dee37c59c38c84554cbc673907402ca32fefe21b6ea477e7d7a09c5fff921b4": ["2.10.1", "2.10.2"],
+  "2b0ea33daa6c7ebb28ecf756332ab2852351a69a7f9d862c37bd571e5f56b039": ["2.8.0", "2.8.1", "2.9.0", "2.9.1", "2.10.0"],
+};
+const TASK_STOP_SCHEMA_SOURCES: Readonly<Record<string, readonly string[]>> = {
+  "621f5f83db86d1b0d5e564fae25bd3f8cd1941cc4dc46f8d221938d4dd4b4f0f": ["2.11.0"],
+  "55eaf18ab5a01c08dff1a1bb0bdb1890471601939e40adb0f4e4935e0979d672": ["2.8.0", "2.8.1", "2.9.0", "2.9.1", "2.10.0", "2.10.1", "2.10.2"],
+};
+
 const releaseRowSuite = sourceIsGitClone() ? describe : describe.skip;
 
 releaseRowSuite("per-release premises of the scope, flag and print relaxations (git tags, >= 2.8.0)", () => {
@@ -1934,6 +1945,48 @@ releaseRowSuite("per-release premises of the scope, flag and print relaxations (
       expect(listed.trim(), `${v}: session/subagent/flag.ts is back`).toBe("");
       expect(gitFilesContaining(v, "subagent_fork")).toEqual([]);
       expect(gitFilesContaining(v, "SUBAGENT_FORK")).toEqual([]);
+    });
+
+    test(`${v}: TaskStop stops one task of the calling agent, and only a Bash call's task is named bash- plus eight characters`, () => {
+      // The write labels allow TaskStop on that id shape alone (runtime/rescue-approval.ts).
+      const unique = (pattern: RegExp, source: string): string[] => [...new Set([...source.matchAll(pattern)].map((match) => match[1]!))].sort();
+      const tool = gitShow(v, `${taskToolsDir(v)}/task-stop/taskStopTool.ts`);
+      expect(TASK_STOP_TOOL_SOURCES[createHash("sha256").update(tool).digest("hex")] ?? [], `${v}: unread TaskStop source`).toContain(v);
+      expect(unique(/@(I[A-Za-z]+) /g, tool), `${v}: injected services`).toEqual(["IAgentTaskHistoryService", "IAgentToolExecutorService"]);
+      expect(unique(/this\.([a-zA-Z]+\.[a-zA-Z0-9]+)\(/g, tool), `${v}: service calls`).toEqual(["history.getTask", "toolExecutor.handler"]);
+      expect(tool, `${v}: the agent's own executor`).toContain("@IAgentToolExecutorService private readonly toolExecutor: IAgentToolExecutorService,");
+      orderedIndexes(tool, ["const handler = this.toolExecutor.handler(args.task_id);", "await handler.stop(reason);"], `${v} TaskStop`);
+      expect(unique(/\btoolExecutor\.(\w+)\(/g, tool), `${v}: executor calls`).toEqual(["handler"]);
+      expect(unique(/\bhandler\??\.(\w+)\b/g, tool), `${v}: task handler members`).toEqual(["snapshot", "stop"]);
+      const schema = gitShow(v, `${taskToolsDir(v)}/task-stop/task-stop.ts`);
+      expect(TASK_STOP_SCHEMA_SOURCES[createHash("sha256").update(schema).digest("hex")] ?? [], `${v}: unread TaskStop schema`).toContain(v);
+      expect(unique(/^ {2}(\w+): z\b/gm, schema), `${v}: TaskStop arguments`).toEqual(["reason", "task_id"]);
+      // That executor holds only the tasks its own agent created, and there is one per agent.
+      const service = gitShow(v, `${CORE}/agent/toolExecutor/toolExecutorService.ts`);
+      expect(service).toContain("private readonly liveHandlers = new Map<string, AgentToolExecutionHandler>();");
+      orderedIndexes(service, ["handler(taskId: string): AgentToolExecutionHandler | undefined {", "return this.liveHandlers.get(taskId);"], `${v} executor lookup`);
+      expect(unique(/\bliveHandlers\.set\(([^)]*)\)/g, service), `${v}: what enters the executor's map`).toEqual(["handler.taskId, handler"]);
+      if (versionAtLeast(v, 2, 10) && v !== "2.10.0") {
+        const composed = gitShow(v, `${CORE}/app/composition/modules/tools.ts`);
+        const agentScope = composed.slice(composed.indexOf("    agent: (add) => {"));
+        expect(agentScope.slice(0, agentScope.indexOf("\n    },")), `${v}: registered in the agent scope`)
+          .toContain("add(IAgentToolExecutorService, AgentToolExecutorService, ScopeActivation.OnScopeCreated, 'toolExecutor');");
+        expect(gitFilesContaining(v, "add(IAgentToolExecutorService,"), `${v}: registered once`).toEqual([`${CORE}/app/composition/modules/tools.ts`]);
+      } else {
+        expect(service, `${v}: registered in the agent scope`)
+          .toMatch(/registerScopedService\(\s*LifecycleScope\.Agent,\s*IAgentToolExecutorService,\s*AgentToolExecutorService,/);
+      }
+
+      const executor = gitShow(v, `${CORE_RUNTIME}/tool/tool-executor.ts`);
+      expect(executor, `${v}: a task is named after its tool call`).toContain("this.taskId = generateTaskId(call.name);");
+      const generator = stock211Layout(v) ? gitShow(v, `${CORE_RUNTIME}/task/control.ts`) : executor;
+      expect(generator).toContain("const TASK_ID_ALPHABET = '0123456789abcdefghijklmnopqrstuvwxyz';");
+      const body = generator.slice(generator.indexOf("function generateTaskId(name: string): string {"));
+      orderedIndexes(body.slice(0, body.indexOf("\n}\n")), [
+        ".toLowerCase()", ".replace(/[^a-z0-9]+/g, '-')", ".replace(/^-+|-+$/g, '');", "const bytes = randomBytes(8);",
+        "suffix += TASK_ID_ALPHABET[bytes[index]! % TASK_ID_ALPHABET.length];", "return `${prefix === '' ? 'task' : prefix}-${suffix}`;",
+      ], `${v} generateTaskId`);
+      expect(gitShow(v, `${CORE}/agent/tools/os/bash/bashTool.ts`), `${v}: the Bash tool's name`).toContain("readonly name = 'Bash' as const;");
     });
 
     test(`${v}: WaitFor's whole service surface is waiting on, and reading, tasks that already exist`, () => {

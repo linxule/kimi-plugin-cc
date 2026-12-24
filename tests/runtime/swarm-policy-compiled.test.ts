@@ -135,6 +135,15 @@ test.each(distributions)("%s enforces bounded waves through the compiled hook pr
       invoke(single, 'Agent', { prompt: 'delegate anyway' }, 2, /Agent/);
       invoke(single, 'Read', { path: 'README.md' }, 0);
       invoke(single, 'Bash', { command: 'git status', run_in_background: true }, 2, /foreground/);
+      // Only a write label may stop a task, and only a shell command of its own.
+      const ownCommand = { task_id: 'bash-0a1b2c3d', reason: 'hung' };
+      for (const bounded of [env, single]) {
+        if (operationKind === 'swarm') invoke(bounded, 'TaskStop', ownCommand, 2, /TaskStop/);
+        else {
+          invoke(bounded, 'TaskStop', ownCommand, 0);
+          invoke(bounded, 'TaskStop', { task_id: 'agentswarm-0a1b2c3d' }, 2, /^rescue does not allow TaskStop on that task/);
+        }
+      }
       if (operationKind === 'swarm') {
         const denial = invoke(single, 'Write', { path: 'denied.txt', content: 'denied' }, 2,
           /Complete the review yourself; delegation is denied/);

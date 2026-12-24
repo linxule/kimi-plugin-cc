@@ -1001,9 +1001,26 @@ async function evaluateRescueHookRequest(workspaceRoot, toolName, toolInput) {
       };
     }
   }
+  if (toolName === "TaskStop")
+    return taskStopDecision(toolInput);
   return {
     decision: "deny",
-    reason: `rescue does not allow tool "${toolName}" — only Bash, Write, Edit, MultiEdit (with allowlist checks) and read-only tools are permitted.`
+    reason: `rescue does not allow tool "${toolName}" — only Bash, Write, Edit, MultiEdit (with allowlist checks), TaskStop on the caller's own shell command and read-only tools are permitted.`
+  };
+}
+var BASH_TASK_ID = /^bash-[0-9a-z]{8}$/;
+function taskStopDecision(toolInput) {
+  const plain = isObject(toolInput) && (Object.getPrototypeOf(toolInput) === Object.prototype || Object.getPrototypeOf(toolInput) === null);
+  if (plain) {
+    const keys = Reflect.ownKeys(toolInput);
+    const { task_id: taskId, reason } = toolInput;
+    if (keys.every((key) => key === "task_id" || key === "reason") && typeof taskId === "string" && BASH_TASK_ID.test(taskId) && (reason === undefined || typeof reason === "string")) {
+      return { decision: "allow" };
+    }
+  }
+  return {
+    decision: "deny",
+    reason: `rescue does not allow TaskStop on that task: it stops only a shell command this agent started. Pass that command's task_id ("bash-" and eight characters) and at most a reason.`
   };
 }
 function backslashRootReason(root, toolName) {

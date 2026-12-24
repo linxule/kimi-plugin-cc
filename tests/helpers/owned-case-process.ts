@@ -5,6 +5,7 @@ import {
   revalidateProcessIdentities,
   waitForProcessTreeExit,
   type ProcessIdentity,
+  type ProcessIdentityReader,
 } from "../../runtime/process-tree.js";
 
 export interface OwnedCaseOptions {
@@ -13,17 +14,43 @@ export interface OwnedCaseOptions {
   timeoutMs?: number;
   graceMs?: number;
   killWaitMs?: number;
+  /** Replaces the process-table read behind every identity check. */
+  identityReader?: ProcessIdentityReader;
 }
 
-/** Own the runner and observed, identity-verified descendants through settlement. */
+/**
+ * Own the runner and observed, identity-verified descendants through settlement.
+ *
+ * One pass that cannot conclude (a slow snapshot, an unreadable row) decides
+ * nothing: discovery and the waits try again inside the deadline they already
+ * have, as the runtime's own settlement does. Quiescence and every signal still
+ * need a pass that verified each identity.
+ */
 export async function runOwnedCaseProcess(command: string, args: string[], options: OwnedCaseOptions = {}) {
   if (process.platform === "win32") throw new Error("owned case process tests require POSIX process identities");
   const child = spawn(command, args, { cwd: options.cwd, env: options.env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
   let stdout = "", stderr = "", exited = false, timedOut = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let refreshPromise: Promise<void> | undefined;
+  let refreshPromise: Promise<boolean> | undefined;
+  let inconclusive: unknown;
   const identities = new Map<string, ProcessIdentity>();
   const remember = (identity: ProcessIdentity) => identities.set(`${identity.pid}:${identity.startToken}:${identity.processGroupId}`, identity);
+  const revalidate = (expected: readonly ProcessIdentity[]) =>
+    revalidateProcessIdentities(expected, options.identityReader ? { identityReader: options.identityReader } : {});
+  /** The captured identities still alive, or undefined when this pass cannot tell. */
+  const liveIdentities = async (): Promise<ProcessIdentity[] | undefined> => {
+    const validation = await revalidate([...identities.values()]);
+    if (!validation.complete) return undefined;
+    // Same pid and start token in another group is the same process: a detached
+    // child seen between fork and setsid. Follow it instead of losing it.
+    for (const moved of validation.groupChanged ?? []) {
+      for (const [key, known] of identities) {
+        if (known.pid === moved.pid && known.startToken === moved.startToken) identities.delete(key);
+      }
+      remember(moved);
+    }
+    return [...validation.identities, ...(validation.groupChanged ?? [])];
+  };
   child.stdout.on("data", (chunk) => { stdout += chunk; });
   child.stderr.on("data", (chunk) => { stderr += chunk; });
   child.once("exit", () => { exited = true; });
@@ -40,10 +67,10 @@ export async function runOwnedCaseProcess(command: string, args: string[], optio
       if (!root.complete) throw new Error("cannot inspect the owned case root");
       if (root.identity) remember(root.identity);
     }
-    const validation = await revalidateProcessIdentities([...identities.values()]);
-    if (!validation.complete || validation.groupChanged?.length) throw new Error("cannot refresh the owned case process range");
+    const live = await liveIdentities();
+    if (live === undefined) throw new Error("cannot refresh the owned case process range");
     const covered = new Set<number>();
-    for (const anchor of validation.identities) {
+    for (const anchor of live) {
       if (covered.has(anchor.pid)) continue;
       // Continue from surviving owned descendants after the runner exits.
       // A second identity check inside collection prevents PID reuse from
@@ -53,7 +80,7 @@ export async function runOwnedCaseProcess(command: string, args: string[], optio
         descendants = await collectDescendantIdentities(anchor.pid, anchor);
       } catch (error) {
         // Collection can race a normal exit between its two snapshots.
-        const remaining = await revalidateProcessIdentities([anchor]);
+        const remaining = await revalidate([anchor]);
         if (remaining.complete && remaining.identities.length === 0 && !remaining.groupChanged?.length) continue;
         throw error;
       }
@@ -62,27 +89,37 @@ export async function runOwnedCaseProcess(command: string, args: string[], optio
       for (const identity of descendants) { remember(identity); covered.add(identity.pid); }
     }
   };
-  const refresh = (): Promise<void> => {
-    refreshPromise ??= refreshOnce().finally(() => { refreshPromise = undefined; });
+  /** One discovery pass. False when it could not conclude; the reason is kept. */
+  const refresh = (): Promise<boolean> => {
+    refreshPromise ??= refreshOnce()
+      .then(() => true, (error: unknown) => { inconclusive = error; return false; })
+      .finally(() => { refreshPromise = undefined; });
     return refreshPromise;
+  };
+  /** Signal the captured tree. False when its identities could not be verified, and then nothing was signalled. */
+  const trySignalCaptured = async (value: NodeJS.Signals): Promise<boolean> => {
+    try { await signalCaptured(value); return true; }
+    catch (error) { inconclusive = error; return false; }
   };
   // Discovery remains active during graceful shutdown and escalation. A
   // runner may launch its cleanup process only after receiving SIGTERM.
-  const poll = setInterval(() => { void refresh().catch(() => {}); }, 50);
+  const poll = setInterval(() => { void refresh(); }, 50);
   const waitForOwnedExit = async (timeoutMs: number, killObserved = false): Promise<boolean> => {
     const deadline = Date.now() + timeoutMs;
     let emptySince: number | undefined;
     let emptyCount = 0;
     while (true) {
-      await refresh();
-      const validation = await revalidateProcessIdentities([...identities.values()]);
-      if (!validation.complete || validation.groupChanged?.length) throw new Error("cannot verify the refreshed case process range");
-      if (exited && validation.identities.length === 0) {
+      const live = await refresh() ? await liveIdentities() : undefined;
+      if (live === undefined) {
+        inconclusive ??= new Error("cannot verify the refreshed case process range");
+        emptySince = undefined;
+      } else if (exited && live.length === 0) {
+        inconclusive = undefined;
         if (emptySince === undefined || emptyCount !== identities.size) {
           emptySince = Date.now(); emptyCount = identities.size;
         } else if (Date.now() - emptySince >= 50) return true;
-      } else emptySince = undefined;
-      if (killObserved && validation.identities.length > 0) await signalCaptured("SIGKILL");
+      } else { inconclusive = undefined; emptySince = undefined; }
+      if (killObserved && live !== undefined && live.length > 0) await trySignalCaptured("SIGKILL");
       if (killObserved && !exited) child.kill("SIGKILL");
       const remaining = deadline - Date.now();
       if (remaining <= 0) return false;
@@ -94,19 +131,19 @@ export async function runOwnedCaseProcess(command: string, args: string[], optio
     catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
   };
   const signalCaptured = async (value: NodeJS.Signals) => {
-    const validation = await revalidateProcessIdentities([...identities.values()]);
-    if (!validation.complete || validation.groupChanged?.length) throw new Error("case cleanup could not revalidate all owned process identities");
+    const live = await liveIdentities();
+    if (live === undefined) throw new Error("case cleanup could not revalidate all owned process identities");
     // Anchor each detached group to a still-matching PID/start-token/PGID.
     // The runner itself was detached, so its descendants cannot share this
     // test process's original group through ordinary process inheritance.
     const own = await probeProcessIdentity(process.pid);
     if (!own.complete || !own.identity) throw new Error("cannot establish the test process group");
-    const anchors = await revalidateProcessIdentities(validation.identities);
+    const anchors = await revalidate(live);
     if (!anchors.complete || anchors.groupChanged?.length) throw new Error("case cleanup could not verify group anchors");
     const groups = new Set(anchors.identities.map((identity) => identity.processGroupId));
     groups.delete(own.identity.processGroupId);
     for (const group of groups) signal(-group, value);
-    const current = await revalidateProcessIdentities(validation.identities);
+    const current = await revalidate(live);
     if (!current.complete || current.groupChanged?.length) throw new Error("case cleanup lost process identity verification");
     for (const identity of current.identities) signal(identity.pid, value);
   };
@@ -130,15 +167,15 @@ export async function runOwnedCaseProcess(command: string, args: string[], optio
       // own CLI and capture a write patch using the normal teardown path.
       if (!exited && child.pid !== undefined) {
         const root = [...identities.values()].filter((identity) => identity.pid === child.pid);
-        const verified = await revalidateProcessIdentities(root);
+        const verified = await revalidate(root);
         if (verified.complete && verified.identities.length === 1) signal(child.pid, "SIGTERM");
         else child.kill("SIGTERM"); // A live ChildProcess still owns this root.
-      } else await signalCaptured("SIGTERM");
+      } else await trySignalCaptured("SIGTERM");
       quiescent = await waitForOwnedExit(options.graceMs ?? 10_000);
       if (!quiescent) {
         // Refresh while the parent is still alive to catch late descendants.
         await refresh();
-        await signalCaptured("SIGKILL");
+        await trySignalCaptured("SIGKILL");
         if (!exited) child.kill("SIGKILL");
         // Include newly discovered descendants in escalation as well, rather
         // than merely noticing them after the first kill snapshot was sent.
@@ -150,7 +187,7 @@ export async function runOwnedCaseProcess(command: string, args: string[], optio
       // runner. Its ChildProcess handle owns that root. Signal only captured
       // identities that still validate; never guess an unverified group.
       if (!exited) child.kill("SIGKILL");
-      const verified = await revalidateProcessIdentities([...identities.values()]);
+      const verified = await revalidate([...identities.values()]);
       for (const identity of verified.identities) signal(identity.pid, "SIGKILL");
       await waitForProcessTreeExit([...identities.values()], options.killWaitMs ?? 4_000, { isRootAlive: () => !exited });
       throw error;
@@ -158,7 +195,10 @@ export async function runOwnedCaseProcess(command: string, args: string[], optio
       clearInterval(poll);
       await refreshPromise?.catch(() => {});
     }
-    if (!quiescent) throw new Error("owned case subprocess tree did not become quiescent");
+    if (!quiescent) {
+      const reason = inconclusive instanceof Error ? `: ${inconclusive.message}` : "";
+      throw new Error(`owned case subprocess tree did not become quiescent${reason}`);
+    }
   }
   // All captured processes and the root are gone, so inherited stdout/stderr
   // pipes must now close; the small barrier remains within the test deadline.

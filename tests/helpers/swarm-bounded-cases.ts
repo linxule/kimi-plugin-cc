@@ -259,6 +259,187 @@ export async function runAutoBackgroundCase(single:boolean):Promise<void> {
  await writeFile(path.join(BASE,name,'verified.json'),JSON.stringify({case:name,status:'passed',single,children:single?0:4,peak:result.evidence.peakActiveTurns,postSettlementWrites:false,quiescentBeforeProviderClose:true},null,2));
 }
 
+// A write label may stop a shell command of its own (runtime/rescue-approval.ts).
+// The direct worker stops its promoted command and is refused any other task.
+// In a parallel session a member first tries its sibling's command, which Kimi
+// does not find, then stops its own, whose test process ignores SIGTERM. Kimi
+// signals the process group and settles the task when the shell exits, so that
+// process outlives its member run and exits on its own during the following
+// wave. Ending must not wake its finished member into another turn, and the
+// patch must hold all it wrote.
+export async function runTaskStopCase(single: boolean): Promise<void> {
+  const name = single ? 'single-taskstop-write' : 'taskstop-write';
+  const commands = [
+    { label: 'stopped', worker: 'worker-1', holdMs: 30_000, stubborn: !single },
+    ...(single ? [] : [{ label: 'sibling', worker: 'worker-2', holdMs: 3000, stubborn: false }]),
+  ];
+  const LATE_SECONDS = [1, 3];
+  const EXIT_AFTER_SIGTERM_MS = 4000;
+  const taskIds = new Map<string, string>();
+  const steps = new Map<string, number>();
+  let rootCalls = 0;
+  let rootPath = '';
+  const beforeFollowing: any[] = [];
+  const entries = async (): Promise<any[]> => {
+    const text = await readFile(path.join(rootPath, 'taskstop-events.jsonl'), 'utf8').catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return '';
+      throw error;
+    });
+    return text.split('\n').filter(Boolean).map(line => JSON.parse(line));
+  };
+  const bash = (label: string): Reply => ({ tool: { name: 'Bash', id: `call_bash_${label}`, args: { command: `bun test ${label}.test.ts`, description: `TaskStop control ${label}`, timeout: 1, run_in_background: false } } });
+  const stop = (id: string, taskId: string): Reply => ({ tool: { name: 'TaskStop', id, args: { task_id: taskId, reason: 'TASKSTOP_CONTROL' } } });
+  const promotedId = (info: { last: any }): string => textContent(info.last?.content).match(/task_id: (bash-[0-9a-z]{8})\b/)?.[1] ?? 'bash-00000000';
+  // The agent that owns `label` and its command: start it, then stop it.
+  const owner = async (label: string, key: string, info: { last: any }): Promise<Reply> => {
+    const step = (steps.get(key) ?? 0) + 1;
+    steps.set(key, step);
+    if (step === 1) return bash(label);
+    if (step === 2) taskIds.set(label, promotedId(info));
+    if (label === 'sibling') return { text: `sibling turn ${step} complete` };
+    if (step === 2 && !single) {
+      for (let waited = 0; !taskIds.has('sibling') && waited < 15_000; waited += 50) await delay(50);
+      return stop('call_taskstop_sibling', taskIds.get('sibling') ?? 'bash-00000000');
+    }
+    if (step === (single ? 2 : 3)) return stop('call_taskstop_own', taskIds.get(label)!);
+    if (single && step === 3) return stop('call_taskstop_other', 'agentswarm-0a1b2c3d');
+    return { text: `${label} turn ${step} complete` };
+  };
+  const result = await runLane({ name, cap: single ? 1 : 2, tasks: single ? 1 : 2, retry: false, write: true, budgetSeconds: 60,
+    beforeRun: async ctx => {
+      rootPath = ctx.root;
+      for (const command of commands) {
+        await writeFile(path.join(ctx.workspace, `${command.label}.test.ts`), [
+          "import { test } from 'bun:test';",
+          "import { appendFileSync, writeFileSync } from 'node:fs';",
+          `const log=(event:string)=>appendFileSync(${JSON.stringify(path.join(ctx.root, 'taskstop-events.jsonl'))},JSON.stringify({event,label:${JSON.stringify(command.label)},pid:process.pid,time:Date.now()})+'\\n');`,
+          command.stubborn
+            ? `let ignored=false;process.on('SIGTERM',()=>{if(ignored)return;ignored=true;log('SIGTERM');for(const seconds of ${JSON.stringify(LATE_SECONDS)})setTimeout(()=>{writeFileSync('taskstop-late-'+seconds+'.txt','TASKSTOP_LATE_'+seconds+'\\n');log('late-'+seconds);},seconds*1000);setTimeout(()=>{log('exited');process.exit(0);},${EXIT_AFTER_SIGTERM_MS});});`
+            : "process.on('SIGTERM',()=>{log('SIGTERM');process.exit(143);});",
+          `test('command under TaskStop control',async()=>{writeFileSync(${JSON.stringify(`taskstop-${command.label}-started.txt`)},${JSON.stringify(`TASKSTOP_STARTED_${command.label}\n`)});log('started');await new Promise(resolve=>setTimeout(resolve,${command.holdMs}));writeFileSync(${JSON.stringify(`taskstop-${command.label}-finished.txt`)},${JSON.stringify(`TASKSTOP_FINISHED_${command.label}\n`)});log('finished');},${command.holdMs + 5000});`,
+        ].join('\n'));
+      }
+      execFileSync('git', ['add', ...commands.map(command => `${command.label}.test.ts`)], { cwd: ctx.workspace, env: ctx.env });
+      execFileSync('git', ['commit', '-qm', 'add TaskStop controls'], { cwd: ctx.workspace, env: ctx.env });
+    },
+    afterSettle: async ctx => {
+      const snapshot = async () => {
+        const events = await entries();
+        const database = await collectDatabase(ctx.data);
+        const pids = new Set<number>([...ctx.observedProcessIdentities.map(identity => identity.pid), ...events.map(event => event.pid), ...database.recovery.flatMap((row: any) => row.payload.launches.flatMap((launch: any) => launch.identities.map((identity: any) => identity.pid)))]);
+        return { time: Date.now(), events, activeResponses: ctx.activeResponseCount(), processes: await Promise.all([...pids].map(async pid => ({ pid, probe: await probeProcessIdentity(pid) }))) };
+      };
+      const before = await snapshot();
+      await delay(1000);
+      return { before, after: await snapshot() };
+    },
+    handler: async info => {
+      if (single) return owner('stopped', 'root', info);
+      if (!info.worker) {
+        rootCalls++;
+        if (rootCalls === 1) return wave('call_taskstop_first', tasks(1, 2));
+        if (rootCalls === 2) {
+          const stopped = (await entries()).find(event => event.label === 'stopped');
+          beforeFollowing.push({ time: Date.now(), probe: stopped ? await probeProcessIdentity(stopped.pid) : undefined });
+          return wave('call_taskstop_following', tasks(3, 2));
+        }
+        return { text: 'TASKSTOP_COMPLETE' };
+      }
+      const command = commands.find(entry => entry.worker === info.worker);
+      if (command === undefined) return { text: 'Following wave completed', delayMs: 5000 };
+      return owner(command.label, info.worker, info);
+    },
+  });
+  await writeFile(path.join(BASE, name, 'taskstop-evidence.json'), JSON.stringify({ single, rootCalls, taskIds: [...taskIds], beforeFollowing, settlement: result.afterSettleReport }, null, 2));
+  assertCommon(result, true, single ? 0 : 4, single ? 1 : 2);
+  const outputOf = (pair: ReturnType<typeof byCall>): string => {
+    const raw = pair.result.result.output;
+    return typeof raw === 'string' ? raw : raw.map((part: any) => part.text ?? '').join('\n');
+  };
+  let lingering: Record<string, unknown> | undefined;
+  const ownId = taskIds.get('stopped');
+  assert.match(ownId ?? '', /^bash-[0-9a-z]{8}$/, 'the timed-out command must have moved to the background under a Bash task id');
+  assert.notEqual(ownId, 'bash-00000000');
+
+  const own = byCall(result, 'call_taskstop_own');
+  assert(!own.result.result.isError, outputOf(own));
+  assert.match(outputOf(own), new RegExp(`task_id: ${ownId}\\n`));
+  assert.match(outputOf(own), /status: (killed|stopped)/);
+  assert.match(outputOf(own), /reason: TASKSTOP_CONTROL/);
+
+  const settlement = result.afterSettleReport as { before: any; after: any };
+  const events: any[] = settlement.before.events;
+  const of = (label: string, event: string) => events.find(entry => entry.label === label && entry.event === event);
+  assert(of('stopped', 'started'), 'the command under control must actually run');
+  assert(of('stopped', 'SIGTERM'), 'TaskStop must signal the command it names');
+  assert(!of('stopped', 'finished'), 'a stopped command must not run to completion');
+  assert(result.patches.some(patch => patch.text.includes('TASKSTOP_STARTED_stopped')), 'the patch must capture what the command wrote before it was stopped');
+  assert(!result.patches.some(patch => patch.text.includes('TASKSTOP_FINISHED_stopped')));
+  for (const snap of [settlement.before, settlement.after]) {
+    assert.equal(snap.activeResponses, 0);
+    assert(snap.processes.length > 0);
+    for (const entry of snap.processes) {
+      assert(entry.probe.complete);
+      assert.equal(entry.probe.identity, undefined, 'every command must be gone before the lane settles');
+    }
+  }
+  assert.deepEqual(settlement.before.events, settlement.after.events, 'no fixture activity may occur after runSwarm returns');
+
+  if (single) {
+    const other = byCall(result, 'call_taskstop_other');
+    assert.equal(other.result.result.isError, true);
+    assert.match(outputOf(other), /^rescue does not allow TaskStop on that task: it stops only a shell command this agent started\./);
+  } else {
+    assert.equal(rootCalls, 3);
+    // Kimi resolves the id through the calling agent's own tasks: a sibling's command is not there.
+    const sibling = byCall(result, 'call_taskstop_sibling');
+    assert.match(taskIds.get('sibling') ?? '', /^bash-[0-9a-z]{8}$/);
+    assert.notEqual(taskIds.get('sibling'), ownId);
+    assert.equal(outputOf(sibling).trim(), `Task not found: ${taskIds.get('sibling')}`);
+    assert.equal(sibling.agent, own.agent, 'one member made both calls');
+    assert(of('sibling', 'finished'), "the sibling's command must run to completion");
+    assert(!of('sibling', 'SIGTERM'), "the sibling's command must not be signalled");
+    assert(result.patches.some(patch => patch.text.includes('TASKSTOP_FINISHED_sibling')));
+
+    const report = memberIntervalReport(result.rawJournals);
+    await writeFile(path.join(BASE, name, 'member-intervals.json'), JSON.stringify(report, null, 2));
+    assert(report.members.every(member => member.end !== undefined), 'every member run must have ended');
+    assert.deepEqual(report.outside, [], 'every child turn must fall inside a member run of that child');
+    assert(report.peakOpenMembers <= 2, 'no more member runs may be open at once than the width');
+    const first = report.members.filter(member => member.parentToolCallId === 'call_taskstop_first');
+    const following = report.members.filter(member => member.parentToolCallId === 'call_taskstop_following');
+    assert.equal(first.length, 2);
+    assert.equal(following.length, 2);
+    const firstResolved = Math.max(...first.map(member => member.end!));
+    assert(following.every(member => member.start >= firstResolved), 'the following wave must start after every first-wave member run resolved');
+    const stopper = first.find(member => member.agent === own.agent);
+    assert(stopper, 'the stopping member ran in the first wave');
+    assert(stopper.end! >= of('stopped', 'SIGTERM').time, 'the member run must stay open until its command has been signalled');
+    const keeper = first.find(member => member.agent !== own.agent)!;
+    assert(keeper.end! >= of('sibling', 'finished').time, "the sibling's member run must stay open until its own command has finished");
+
+    // The stopped command's test process ignored SIGTERM and exited on its own, after its member run had ended.
+    const signalled = of('stopped', 'SIGTERM').time;
+    const exited = of('stopped', 'exited');
+    assert(exited, 'the command that ignored SIGTERM must have run on until it exited by itself');
+    assert(following.some(member => member.start <= exited.time && exited.time <= member.end!), 'that command must end while the following wave runs');
+    for (const seconds of LATE_SECONDS) {
+      assert(of('stopped', `late-${seconds}`), `the command must still be writing ${seconds} s after the stop`);
+      assert(result.patches.some(patch => patch.text.includes(`TASKSTOP_LATE_${seconds}`)), `the patch must capture what the command wrote ${seconds} s after the stop`);
+    }
+    // Kimi tells the member at once that its task was killed; the command's real end tells it nothing.
+    const stopperTurns = result.rawJournals.find(journal => journal.agent === own.agent)!.events.filter(event => event.type === 'turn.prompt');
+    assert(stopperTurns.some(event => event.trigger === 'notify' && event.origin?.taskId === ownId && event.origin?.status === 'killed'), 'the member must be told its task was killed');
+    assert(stopperTurns.every(event => event.time <= stopper.end! && event.time < exited.time), 'the command ending must not wake its finished member into another turn');
+    lingering = {
+      memberRunEndedAfterStopMs: stopper.end! - signalled,
+      commandOutlivedMemberRunMs: exited.time - stopper.end!,
+      aliveWhenFollowingWaveStarted: beforeFollowing[0]?.probe?.identity !== undefined,
+    };
+  }
+  await writeFile(path.join(BASE, name, 'verified.json'), JSON.stringify({ case: name, status: 'passed', single, children: single ? 0 : 4, peak: result.evidence.peakActiveTurns, lingering }, null, 2));
+}
+
 // A release without `taskstop-gates-detach` always moves a timed-out foreground
 // Bash to the background. The width then rests on Kimi keeping a member run
 // open until its child has no running task and no queued turn. One worker's
@@ -426,6 +607,7 @@ if(import.meta.main){
  else if((RECOVERY_CASES as readonly string[]).includes(mode))await runRecoveryCase(mode);
  else if(mode==='background-denial')await runBackgroundDenialCase();
  else if(mode==='auto-background-write'&&!releaseHas('taskstop-gates-detach'))await runPromotedTimeoutCase();
+ else if(mode==='single-taskstop-write'||(mode==='taskstop-write'&&!releaseHas('taskstop-gates-detach')))await runTaskStopCase(mode==='single-taskstop-write');
  else if(mode==='auto-background-write'||mode==='single-auto-background-write')await runAutoBackgroundCase(mode==='single-auto-background-write');
  else if((LIFECYCLE_MODES as readonly string[]).includes(mode))await runLifecycleCase(mode as Parameters<typeof runLifecycleCase>[0]);
  else throw Error(`unknown bounded swarm case: ${mode}`);

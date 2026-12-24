@@ -2,6 +2,13 @@
 
 Release notes for notable plugin changes. Published tags and GitHub Releases never change.
 
+## 3.1.11 — 2026-12-24
+
+- `rescue`, `pursue` and `swarm-write` can now stop a background shell command they started, with Kimi's `TaskStop` tool. The hook allows the call only for a Bash task id and denies it for every other task, so a swarm coordinator still cannot stop its workers. Read-only modes still deny `TaskStop`. [The rescue allowlist](docs/safety.md#the-rescue-allowlist) has the rule.
+- Kimi does not wait for every process of a stopped command to exit. In a parallel write swarm on Kimi Code 2.11.0, a worker that stops its command gives up its place in `--max-concurrency` even when a process of that command ignores the signal and runs on. The patch is still captured only after every command has gone.
+
+After upgrading the plugin, run `setup` once to refresh the bundled hook. This does not upgrade the CLI.
+
 ## 3.1.10 — 2026-12-24
 
 - Certify stock [Kimi Code 2.10.2](docs/upstream-2.10.2-certification.md) and [2.11.0](docs/upstream-2.11.0-certification.md) for all seven operations. Explicit `setup --install-kimi` selects 2.11.0. Existing pins do not change automatically.

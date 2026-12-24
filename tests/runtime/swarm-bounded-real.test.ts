@@ -3,13 +3,16 @@
 // No provider credentials, personal Kimi configuration or network model calls.
 import { describe, expect, test } from 'bun:test';
 import { runOwnedCaseProcess } from '../helpers/owned-case-process.js';
+import { releaseHas } from '../helpers/swarm-bounded-harness.js';
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const enabled=process.env.KIMI_PLUGIN_CC_BOUNDED_SMOKE==='1';
-const cases=['waves-read','waves-write','waves-odd','background-denial','auto-background-write','single-auto-background-write','resumes','invalid-resumes','single-read','single-write','single-write-default','nesting-builtin','nesting-custom','timeout-http','timeout-tool','cancel-read','cancel-write','single-timeout-read','single-timeout-write','single-cancel-read','single-cancel-write','recovery-429','recovery-context'];
+const cases=['waves-read','waves-write','waves-odd','background-denial','auto-background-write','single-auto-background-write','single-taskstop-write','resumes','invalid-resumes','single-read','single-write','single-write-default','nesting-builtin','nesting-custom','timeout-http','timeout-tool','cancel-read','cancel-write','single-timeout-read','single-timeout-write','single-cancel-read','single-cancel-write','recovery-429','recovery-context',
+ // Where TaskStop gates detachment, a parallel session never holds a background shell command to stop.
+ ...(releaseHas('taskstop-gates-detach')?[]:['taskstop-write'])];
 const suite=enabled?describe:describe.skip;
 const caseFile=fileURLToPath(new URL('../helpers/swarm-bounded-cases.ts',import.meta.url));
 let outputPromise:Promise<string>|undefined;

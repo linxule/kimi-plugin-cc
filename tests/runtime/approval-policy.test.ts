@@ -391,6 +391,42 @@ test("WaitFor is a task-status tool every label allows; other feature tools stay
   }
 });
 
+test("TaskStop on an own shell command: write labels with a root allow it, every other label denies it", async () => {
+  const { decideHookOutcome } = await import("../../runtime/hooks/approval-policy.js");
+  const { evaluateRescueHookRequest } = await import("../../runtime/rescue-approval.js");
+  const { BOUNDED_SWARM_POLICY } = await import("../../runtime/swarm-policy.js");
+  const { cleanupTestPath, createTestPluginDataRoot } = await import("../helpers/test-env.js");
+  const root = await createTestPluginDataRoot("policy-taskstop");
+  try {
+    const call = { tool_name: "TaskStop", tool_input: { task_id: "bash-0a1b2c3d", reason: "hung" } };
+    const write = [
+      { commandLabel: "rescue", operationKind: "rescue", trustedWorkspaceRoot: root, rescueEvaluator: evaluateRescueHookRequest },
+      { commandLabel: "rescue", operationKind: "pursue", trustedWorkspaceRoot: root, rescueEvaluator: evaluateRescueHookRequest },
+      { commandLabel: "swarm-write", trustedWorkspaceRoot: root, rescueEvaluator: evaluateRescueHookRequest },
+      { commandLabel: "swarm-write", trustedWorkspaceRoot: root, rescueEvaluator: evaluateRescueHookRequest, swarmPolicy: BOUNDED_SWARM_POLICY, swarmWaveSize: "4" },
+    ];
+    for (const ctx of write) {
+      expect([ctx.commandLabel, ctx.operationKind, await decideHookOutcome(call, ctx)])
+        .toEqual([ctx.commandLabel, ctx.operationKind, { decision: "allow" }]);
+      // A coordinator's workers are tasks too, and stay out of reach.
+      expect((await decideHookOutcome({ tool_name: "TaskStop", tool_input: { task_id: "agentswarm-0a1b2c3d" } }, ctx)).decision).toBe("deny");
+    }
+    const others = [
+      { commandLabel: "ask" }, { commandLabel: "review" }, { commandLabel: "challenge" },
+      { commandLabel: "swarm" }, { commandLabel: "swarm", swarmPolicy: BOUNDED_SWARM_POLICY, swarmWaveSize: "4" },
+      { commandLabel: "unknown-label" },
+      // A write label without a trusted root keeps only the read-only set.
+      { commandLabel: "rescue", operationKind: "rescue", rescueEvaluator: evaluateRescueHookRequest },
+      { commandLabel: "swarm-write", rescueEvaluator: evaluateRescueHookRequest },
+    ];
+    for (const ctx of others) {
+      expect([ctx.commandLabel, (await decideHookOutcome(call, ctx)).decision]).toEqual([ctx.commandLabel, "deny"]);
+    }
+  } finally {
+    await cleanupTestPath(root);
+  }
+});
+
 test("pure policy plus evaluator matches async policy across the fixture matrix", async () => {
   const { decideHookOutcomePure, READ_ONLY_TOOLS } = await import("../../runtime/hooks/approval-policy.js");
   for (const commandLabel of [undefined, "", "unknown", "ask", "review", "challenge", "swarm", "rescue", "swarm-write"]) {

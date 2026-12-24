@@ -1167,6 +1167,65 @@ describe("evaluateRescueHookRequest", () => {
     });
   });
 
+  describe("TaskStop on the caller's own shell command", () => {
+    class Carrier { task_id = "bash-0a1b2c3d"; }
+    const allowed: unknown[] = [
+      { task_id: "bash-0a1b2c3d" },
+      { task_id: "bash-zzzzzzzz", reason: "the test run hung" },
+      { task_id: "bash-00000000", reason: "" },
+      Object.assign(Object.create(null) as Record<string, unknown>, { task_id: "bash-0a1b2c3d" }),
+    ];
+    const denied: Array<[string, unknown]> = [
+      ["no arguments", {}],
+      ["a swarm task", { task_id: "agentswarm-0a1b2c3d" }],
+      ["an agent task", { task_id: "agent-0a1b2c3d" }],
+      ["an unnamed task", { task_id: "task-0a1b2c3d" }],
+      ["a short id", { task_id: "bash-0a1b2c3" }],
+      ["a long id", { task_id: "bash-0a1b2c3d4" }],
+      ["an upper-case prefix", { task_id: "Bash-0a1b2c3d" }],
+      ["an upper-case suffix", { task_id: "bash-0A1B2C3D" }],
+      ["a trailing newline", { task_id: "bash-0a1b2c3d\n" }],
+      ["a leading space", { task_id: " bash-0a1b2c3d" }],
+      ["a second id after a separator", { task_id: "bash-0a1b2c3d,agent-0a1b2c3d" }],
+      ["an unknown argument", { task_id: "bash-0a1b2c3d", force: true }],
+      ["a reason that is not text", { task_id: "bash-0a1b2c3d", reason: 5 }],
+      ["an id that is not text", { task_id: ["bash-0a1b2c3d"] }],
+      ["an inherited id", Object.create({ task_id: "bash-0a1b2c3d" })],
+      ["a class instance", new Carrier()],
+      ["an array", ["bash-0a1b2c3d"]],
+      ["a bare string", "bash-0a1b2c3d"],
+      ["null", null],
+    ];
+
+    test("allows an id kimi-code gives a Bash call, with at most a reason", async () => {
+      const repoRoot = await createGitRepoFixture("approval-taskstop-allow");
+      try {
+        for (const input of allowed) {
+          expect([input, await evaluateRescueHookRequest(repoRoot, "TaskStop", input)]).toEqual([input, { decision: "allow" }]);
+        }
+      } finally {
+        await cleanupTestPath(repoRoot);
+      }
+    });
+
+    test.each(denied)("denies %s", async (_name, input) => {
+      const repoRoot = await createGitRepoFixture("approval-taskstop-deny");
+      try {
+        const decision = await evaluateRescueHookRequest(repoRoot, "TaskStop", input);
+        expect(decision.decision).toBe("deny");
+        expect(decision.reason).toStartWith("rescue does not allow TaskStop on that task: it stops only a shell command this agent started.");
+      } finally {
+        await cleanupTestPath(repoRoot);
+      }
+    });
+
+    test("denies with the rest of the write policy when the workspace root cannot be resolved", async () => {
+      const decision = await evaluateRescueHookRequest("/nonexistent/kimi-plugin-cc-root", "TaskStop", { task_id: "bash-0a1b2c3d" });
+      expect(decision.decision).toBe("deny");
+      expect(decision.reason).toContain("cannot resolve workspace root");
+    });
+  });
+
   describe("unsupported tools", () => {
     test.each(["Task", "WebFetch", "WebSearch", "Notebook", "Anything"])(
       "denies %s with a clear reason",

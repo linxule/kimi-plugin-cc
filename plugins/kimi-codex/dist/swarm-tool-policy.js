@@ -8,10 +8,10 @@ const POLICY_MAX_BYTES = 4096;
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,255}$/;
 /**
  * Called only for our fresh, stopped, journal-proven session before its first
- * print turn, and only on `taskstop-gates-detach` releases. TaskStop is already
- * denied by the managed hook; disabling it in native policy there also makes
- * Bash's allowBackground false for every child, including its automatic
- * foreground-timeout detachment path.
+ * print turn, and only on `taskstop-gates-detach` releases. Disabling TaskStop
+ * in native policy there makes Bash's allowBackground false for every child,
+ * including its automatic foreground-timeout detachment path. It also overrides
+ * the hook, which lets a write label stop a shell command of its own.
  */
 export async function installBoundedSwarmToolPolicy(kimiHome, identity, signal) {
     const directories = [];

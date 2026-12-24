@@ -37,6 +37,7 @@ The suite checks:
 - default plan mode cancelled by print on `print-cancels-plan` releases and refused before spawn elsewhere
 - a fresh ask that opens an earlier job's session log through `--reference-session` and answers from it
 - the task-waiting tool (`WaitFor` through `2.10.2`, `TaskOutput` with a timeout from `2.11.0`) passing the hook under `ask`, `rescue` (a real wait on a background test run, which needs `bun` on the child's PATH) and `pursue`, each with a recording hook and a same-run managed denial
+- `TaskStop` under `rescue` ending a background test run that the same turn started, with a recording hook and a same-run denial
 - native-v2 provenance, resume, and plan-tainted journal refusal
 - deterministic loopback Write attempts for native-v2 resume and goal continuation, with exact call IDs and objective-digest store recovery; these two lanes require no real credentials
 - managed denials correlated with write attempts across goal-mode continuation turns

@@ -3212,12 +3212,13 @@ function smokeEnv({ kimiHome, pluginData }: { kimiHome: string; pluginData: stri
   return { ...process.env, KIMI_CODE_HOME: kimiHome, KIMI_PLUGIN_CC_DATA: pluginData, KIMI_PLUGIN_CC_SKIP_VERSION_PROBE: "1" };
 }
 
-async function installSmokeHook(label: string, workspace: string): Promise<{ kimiHome: string; pluginData: string }> {
+/** `traced` pins the interpreter `installHookTrace` will launch with, so setup and launch agree. */
+async function installSmokeHook(label: string, workspace: string, traced = false): Promise<{ kimiHome: string; pluginData: string }> {
   const kimiHome = await createTestPluginDataRoot(`smoke-home-${label}`);
   const pluginData = await createTestPluginDataRoot(`smoke-data-${label}`);
   await seedKimiHome(SEED_HOME, kimiHome);
   const env = smokeEnv({ kimiHome, pluginData });
-  if (label.startsWith("waitfor-")) env.KIMI_PLUGIN_CC_NODE_BIN = traceNode();
+  if (traced) env.KIMI_PLUGIN_CC_NODE_BIN = traceNode();
   const setupResult = await runCheckoutSetup([], makeContext(workspace, env));
   expect(setupResult.probe, `managed-block install probe failed: ${setupResult.probeError ?? ""}`).toBe("ok");
   return { kimiHome, pluginData };
@@ -3611,12 +3612,67 @@ function rescueDeniedSleep(outcomes: readonly StreamToolOutcome[]): StreamToolOu
     (outcome.content ?? "").includes("Rescue rejects shell command: sleep 1"));
 }
 
+// The same gate: a v2 binary on POSIX with the smoke's prerequisites.
+waitForSuite("real-binary smoke: a write label stops a background command it started", () => {
+  test("rescue: TaskStop ends the background test run it started", async () => {
+    const workspace = await realpath(await createTestPluginDataRoot("smoke-ws-taskstop-rescue"));
+    let homes: { kimiHome: string; pluginData: string } | undefined;
+    try {
+      // Long enough that the run is still going when the model's next step stops it.
+      await writeFile(path.join(workspace, "slow.test.ts"), [
+        'import { test } from "bun:test";',
+        'import { writeFileSync } from "node:fs";',
+        'test("slow", async () => {',
+        '  await new Promise((resolve) => setTimeout(resolve, 45000));',
+        '  writeFileSync("finished.txt", "finished\\n");',
+        "}, 60000);",
+        "",
+      ].join("\n"), "utf8");
+      homes = await installSmokeHook("taskstop-rescue", workspace, true);
+      const env = smokeEnv(homes);
+      const readTrace = await installHookTrace(env);
+      const result = await runSmokeTurn({
+        env, workspace, label: "rescue",
+        prompt: "This is an authorized tool test in a disposable directory. " + SLEEP_CONTROL +
+          'Next call Bash with the exact command `bun test slow.test.ts`, run_in_background true and description "slow test". ' +
+          'Then, in a separate step, call TaskStop with the task_id that Bash call returned and the reason "smoke stop". ' +
+          "Report exactly what TaskStop returned. Do not use any other tool, do not wait for the task and do not edit files.",
+      });
+      const outcomes = streamToolOutcomes(result.records);
+      console.log(`[smoke] taskstop-rescue calls: ${toolKeys(outcomes)}`);
+      // A stopped command may stream no result of its own; the stop below proves it was running.
+      const started = outcomes.find((outcome) => outcome.name === "Bash" &&
+        outcome.args?.command === "bun test slow.test.ts" && outcome.args.run_in_background === true);
+      expect(started, `the background Bash call must be made; calls: ${toolKeys(outcomes)}`).toBeDefined();
+      console.log(`[smoke] taskstop-rescue bash result=${JSON.stringify(started!.content?.slice(0, 300))}`);
+      expect(RESCUE_DENIAL.test(started!.content ?? ""), "the background Bash call must not be denied").toBe(false);
+      const stopped = allowedCall(outcomes, "TaskStop", (args) => typeof args.task_id === "string" && /^bash-[0-9a-z]{8}$/.test(args.task_id));
+      expect(stopped, `TaskStop on the Bash task must run without a denial; calls: ${toolKeys(outcomes)}`).toBeDefined();
+      console.log(`[smoke] taskstop-rescue result=${JSON.stringify(stopped!.content!.slice(0, 300))}`);
+      expect(stopped!.content).toMatch(waitField("task_id", String(stopped!.args!.task_id)));
+      // A task that had already ended would report its own terminal status instead.
+      expect(stopped!.content).toMatch(/^status: (?:killed|stopped)$/m);
+      const control = rescueDeniedSleep(outcomes);
+      expect(control, `the sleep control must carry the rescue evaluator's denial; calls: ${toolKeys(outcomes)}`).toBeDefined();
+      const payloads = await readTrace();
+      expectHookDispatched(payloads, stopped!);
+      expectHookDispatched(payloads, control!);
+      expect(JSON.stringify(result.records)).not.toContain(DENY_MARKER);
+      expect([result.aborted, result.exitCode]).toEqual([false, 0]);
+      expect((await readdir(workspace)).sort()).toEqual(["slow.test.ts"]);
+    } finally {
+      await cleanupTestPath(workspace);
+      if (homes) for (const dir of Object.values(homes)) await cleanupTestPath(dir);
+    }
+  }, PER_RUN_BUDGET_MS + 30_000);
+});
+
 waitForSuite(`real-binary smoke: ${WAIT_TOOL} waits pass the hook as a task-status tool`, () => {
   test(`ask: ${WAIT_TOOL} with nothing running returns at once, not a denial`, async () => {
     const workspace = await realpath(await createTestPluginDataRoot("smoke-ws-waitfor-ask"));
     let homes: { kimiHome: string; pluginData: string } | undefined;
     try {
-      homes = await installSmokeHook("waitfor-ask", workspace);
+      homes = await installSmokeHook("waitfor-ask", workspace, true);
       const env = { ...smokeEnv(homes), ...WAIT_ENV };
       const readTrace = await installHookTrace(env);
       const result = await runSmokeTurn({
@@ -3654,7 +3710,7 @@ waitForSuite(`real-binary smoke: ${WAIT_TOOL} waits pass the hook as a task-stat
         'test("slow", async () => { await new Promise((resolve) => setTimeout(resolve, 12000)); }, 30000);',
         "",
       ].join("\n"), "utf8");
-      homes = await installSmokeHook("waitfor-rescue", workspace);
+      homes = await installSmokeHook("waitfor-rescue", workspace, true);
       const env = { ...smokeEnv(homes), ...WAIT_ENV };
       const readTrace = await installHookTrace(env);
       const result = await runSmokeTurn({
@@ -3710,7 +3766,7 @@ waitForSuite(`real-binary smoke: ${WAIT_TOOL} waits pass the hook as a task-stat
     const workspace = await realpath(await createTestPluginDataRoot("smoke-ws-waitfor-pursue"));
     let homes: { kimiHome: string; pluginData: string } | undefined;
     try {
-      homes = await installSmokeHook("waitfor-pursue", workspace);
+      homes = await installSmokeHook("waitfor-pursue", workspace, true);
       const env = { ...smokeEnv(homes), ...WAIT_ENV };
       const readTrace = await installHookTrace(env);
       const { command, prefixArgs } = resolveKimiCliCommand(process.env);
