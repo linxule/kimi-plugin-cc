@@ -1,13 +1,20 @@
 import { describe, expect, test } from "bun:test";
 
+import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
+import path from "node:path";
+
 import {
   assertCliResultSuccess,
   reassembleProseFromRecords,
+  restoreSessionPreview,
   warnIfSessionIdMissing,
+  type UnfinishedRun,
 } from "../../runtime/commands/cli-helpers.js";
 import { RuntimeError } from "../../runtime/errors.js";
-import type { CliClientResult } from "../../runtime/cli-client.js";
+import { ResponseTimeoutError, type CliClientResult } from "../../runtime/cli-client.js";
+import { promptMetadataText } from "../../runtime/session-title.js";
 import type { StreamJsonRecord } from "../../runtime/stream-json.js";
+import { cleanupTestPath, createTestPluginDataRoot } from "../helpers/test-env.js";
 
 // Minimal stderr stub that captures writes — avoids spinning up real
 // process.stderr in tests and lets us assert on the message bytes.
@@ -228,5 +235,118 @@ describe("warnIfSessionIdMissing", () => {
       warnIfSessionIdMissing(makeResult({ sessionId: undefined }), label, "job-id", stub.stream);
       expect(stub.written[0]).toContain(`[${label}]`);
     }
+  });
+});
+
+describe("restoreSessionPreview", () => {
+  const submitted = "Answer directly in free-form prose.\n\nUser question:\n\nWhere are sessions stored?";
+  const raw = "Where are sessions stored?";
+  const title = "Kimi Ask: Where are sessions stored?";
+  const id = "session_11111111-2222-4333-8444-555555555555";
+  const stored = promptMetadataText(submitted)!;
+
+  // A session as Kimi 2.11.0 print leaves it once its turn has started.
+  async function fixture(run: (context: {
+    home: string; statePath: string;
+    restore: (overrides?: Partial<UnfinishedRun>, rowSessionId?: string | null, preview?: { env: NodeJS.ProcessEnv; cwd: string }) => Promise<void>;
+  }) => Promise<void>) {
+    const home = await createTestPluginDataRoot("restore-session-preview");
+    try {
+      const cwd = await realpath(home);
+      const sessionDir = path.join(home, "sessions", "wd_fixture", id);
+      await mkdir(path.join(sessionDir, "agents", "main"), { recursive: true });
+      const spawnedAt = Date.now() - 1_000;
+      const statePath = path.join(sessionDir, "state.json");
+      await writeFile(statePath, JSON.stringify({ id, version: 2, cwd, createdAt: spawnedAt + 100,
+        title: stored.slice(0, 200), titleKind: "replaceable", lastPrompt: stored }));
+      await writeFile(path.join(sessionDir, "agents", "main", "wire.jsonl"),
+        `${JSON.stringify({ type: "context.append_message", message: { role: "user", content: [{ type: "text", text: submitted }] } })}\n`);
+      await writeFile(path.join(home, "session_index.jsonl"), `${JSON.stringify({ sessionId: id, sessionDir, workDir: cwd })}\n`);
+      const job = { job_id: "job-restore", cwd, kimi_session_id: null } as unknown as UnfinishedRun["job"];
+      const settled = { spawnedAt, settledAt: Date.now() + 1_000, exitCode: 1, records: [] } as unknown as CliClientResult;
+      const restore = (overrides: Partial<UnfinishedRun> = {}, rowSessionId: string | null = null,
+        preview: { env: NodeJS.ProcessEnv; cwd: string } = { env: { KIMI_CODE_HOME: home }, cwd }) =>
+        restoreSessionPreview(
+          { ...preview, promptText: raw, title },
+          { submitted, job, settled, failure: new RuntimeError("CLI_NONZERO_EXIT", "exit 1", "ask.runtime"),
+            store: { getJob: () => ({ ...job, kimi_session_id: rowSessionId }), hasSessionId: () => false, hasUnboundTwin: () => false } as unknown as UnfinishedRun["store"],
+            ...overrides });
+      await run({ home, statePath, restore });
+    } finally { await cleanupTestPath(home); }
+  }
+  const read = async (statePath: string) => JSON.parse(await readFile(statePath, "utf8")) as Record<string, unknown>;
+  const restored = { lastPrompt: raw, title, titleKind: "replaceable" };
+  const untouched = { lastPrompt: stored, title: stored.slice(0, 200) };
+
+  test("finds a fresh session print never announced by the prompt its journal opens with", async () => {
+    await fixture(async ({ statePath, restore }) => {
+      await restore();
+      expect(await read(statePath)).toMatchObject(restored);
+    });
+  });
+
+  test("uses the timeout's partial result when the client returned none", async () => {
+    await fixture(async ({ statePath, restore }) => {
+      const partial = { spawnedAt: Date.now() - 1_000, settledAt: Date.now() + 1_000, records: [] } as unknown as CliClientResult;
+      await restore({ settled: undefined, failure: new ResponseTimeoutError(1_000, "ask.prompt", "ask", partial) });
+      expect(await read(statePath)).toMatchObject(restored);
+    });
+  });
+
+  test("uses the job row's session without a lookup", async () => {
+    await fixture(async ({ statePath, restore }) => {
+      await restore({ settled: { spawnedAt: 0, settledAt: 0, records: [] } as unknown as CliClientResult }, id);
+      expect(await read(statePath)).toMatchObject(restored);
+    });
+  });
+
+  test("a run whose print returned no result changes nothing, whatever session its job row names", async () => {
+    await fixture(async ({ statePath, restore }) => {
+      await restore({ settled: undefined }, id);
+      expect(await read(statePath)).toMatchObject(untouched);
+    });
+  });
+
+  test("another job with the same prompt and no recorded session stops the lookup", async () => {
+    await fixture(async ({ statePath, restore }) => {
+      await restore({ store: { getJob: () => null, hasSessionId: () => false, hasUnboundTwin: () => true } as unknown as UnfinishedRun["store"] });
+      expect(await read(statePath)).toMatchObject(untouched);
+    });
+  });
+
+  test("resolves a relative Kimi home against the print's working directory, not the job's", async () => {
+    await fixture(async ({ home, statePath, restore }) => {
+      const job = { job_id: "job-restore", cwd: path.dirname(home), kimi_session_id: null } as unknown as UnfinishedRun["job"];
+      await restore({ job }, null, { env: { KIMI_CODE_HOME: "." }, cwd: home });
+      expect(await read(statePath)).toMatchObject(restored);
+    });
+  });
+
+  test("a run that submitted a different prompt, or whose window the session predates, changes nothing", async () => {
+    await fixture(async ({ statePath, restore }) => {
+      await restore({ submitted: "Another run's prompt, long enough that only an exact journal match could bind it." });
+      await restore({ settled: { spawnedAt: Date.now() + 60_000, settledAt: Date.now() + 120_000 } as unknown as CliClientResult });
+      await restore({ settled: undefined });
+      expect(await read(statePath)).toMatchObject(untouched);
+    });
+  });
+
+  test.each([
+    ["a cancellation teardown failure", new RuntimeError("CLI_CANCELLATION_TEARDOWN_FAILED", "teardown", "cli-client.cancellation")],
+    ["an unsettled bounded swarm", new RuntimeError("CLI_PROCESS_SETTLEMENT_FAILED", "settlement", "cli-client.settlement")],
+    ["a budget expiry wrapping an unverified cleanup", new ResponseTimeoutError(1_000, "swarm.prompt", "swarm", undefined,
+      new RuntimeError("OTHER", "cleanup", "cli-client.teardown", { details: { process_cleanup_unverified: true } }))],
+  ])("leaves the session to a Kimi process that may still be alive: %s", async (_label, failure) => {
+    await fixture(async ({ statePath, restore }) => {
+      await restore({ failure }, id);
+      expect(await read(statePath)).toMatchObject(untouched);
+    });
+  });
+
+  test("never throws into the failure path", async () => {
+    await fixture(async ({ statePath, restore }) => {
+      await restore({ store: { getJob: () => { throw new Error("store closed"); } } as unknown as UnfinishedRun["store"] });
+      expect(await read(statePath)).toMatchObject(untouched);
+    });
   });
 });

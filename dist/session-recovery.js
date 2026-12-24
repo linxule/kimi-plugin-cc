@@ -23,13 +23,16 @@ const SESSION_ID = /^session_[0-9a-f-]{36}$/;
  * A candidate is bound to THIS job by content, not only by time: the first
  * user message in the session's main journal must carry a text item whose
  * sha256 equals the caller-supplied digest of the exact `-p` argument. Native
- * goal print stores the unwrapped objective, so the smoke recovery control
- * supplies that digest. Production pursue does not perform store recovery. Time and
- * cwd alone would admit a concurrent TUI session, another host's finished job
- * (host-local stores cannot see each other's session ids), or a `state.json`
- * planted by repository code running under rescue. The digest is not unique
- * on its own either (the same prompt can run twice), so the window and the
- * exactly-one rule stay in force. */
+ * goal print stores the unwrapped objective, so a pursue lookup supplies that
+ * digest; production pursue looks a session up only to restore its display
+ * metadata. Time and cwd alone would admit a concurrent TUI session, another
+ * host's finished job (host-local stores cannot see each other's session
+ * ids), or a `state.json` planted by repository code running under rescue.
+ * The digest is not unique on its own either (the same prompt can run twice),
+ * so the window and the exactly-one rule stay in force, and the lookup
+ * refuses while another job with the same prompt, alive in the window, has
+ * recorded no session: a run that failed before journaling its prompt would
+ * otherwise find that job's session as the only candidate. */
 export async function recoverSessionIdFromStore(options) {
     const entryCap = options.entryCap ?? DIR_ENUM_CAP;
     let entries = 0;
@@ -96,6 +99,8 @@ export async function recoverSessionIdFromStore(options) {
             options.settledAt < options.spawnedAt || !/^[0-9a-f]{64}$/.test(options.promptDigest)) {
             return { reason: "none" };
         }
+        if (options.store.hasUnboundTwin(options.jobId, options.spawnedAt, options.settledAt))
+            return { reason: "same_prompt_job" };
         const cwd = await realpath(options.cwd);
         const sessions = path.join(options.kimiHome, "sessions");
         // Missing nested dirs mean an incomplete scan; only a missing root is normal.

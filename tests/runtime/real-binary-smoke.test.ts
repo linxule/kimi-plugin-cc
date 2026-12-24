@@ -3540,22 +3540,31 @@ test("the spelling lanes' intended calls get the expected denials from the real 
   }
 });
 
-// WaitFor is in the hook's read-only tool set. The read-only lane proves the
-// call passes the hook where no background task can exist; the rescue lane
-// proves a real wait on a background Bash task; the pursue lane proves the
-// label Kimi's goal guidance sends the model to it under.
+// The waiting tools are in the hook's read-only tool set. The read-only lane
+// proves the call passes the hook where no background task can exist; the
+// rescue lane proves a real wait on a background Bash task; the pursue lane
+// proves the label Kimi's goal guidance sends the model to it under.
 //
-// An allowed call looks the same whether or not Kimi consulted the hook, so
-// WaitFor is opt-in on 2.9: enable it only in these test homes.
+// Through 2.10.2 the tool a session is offered is WaitFor, opt-in on 2.9:
+// enable it only in these test homes. From 2.11.0 it is TaskOutput with a
+// positive timeout; WaitFor stays registered but is no longer listed.
+//
+// An allowed call looks the same whether or not Kimi consulted the hook.
 // Observe the real managed hook's stdin and require a same-call denial in
 // the same run. A second PreToolUse hook would invalidate input integrity.
 const waitForSuite = PREREQS_OK && BINARY_IS_V2 && process.platform !== "win32" ? describe : describe.skip;
 const waitField = (name: string, value: string): RegExp => new RegExp(`^${name}: ${value}$`, "m");
+const BINARY_PARTS = BINARY_VERSION === undefined ? undefined : parseVersionLine(BINARY_VERSION);
+const WAITS_WITH_TASK_OUTPUT = BINARY_PARTS !== undefined &&
+  (BINARY_PARTS.major > 2 || (BINARY_PARTS.major === 2 && BINARY_PARTS.minor >= 11));
+const WAIT_TOOL = WAITS_WITH_TASK_OUTPUT ? "TaskOutput" : "WaitFor";
+const WAIT_STATUS = WAITS_WITH_TASK_OUTPUT ? "output_status" : "wait_status";
+const WAIT_ENV: NodeJS.ProcessEnv = WAITS_WITH_TASK_OUTPUT ? {} : { KIMI_CODE_EXPERIMENTAL_WAIT_FOR: "1" };
 
 // Bun runs the suite but ignores Node preloads. Pin the same interpreter at setup and launch.
 function traceNode(): string {
   const node = process.env.KIMI_PLUGIN_CC_NODE_BIN ?? Bun.which("node");
-  if (!node) throw new Error("WaitFor dispatch tracing requires Node");
+  if (!node) throw new Error("hook dispatch tracing requires Node");
   return node;
 }
 
@@ -3602,26 +3611,26 @@ function rescueDeniedSleep(outcomes: readonly StreamToolOutcome[]): StreamToolOu
     (outcome.content ?? "").includes("Rescue rejects shell command: sleep 1"));
 }
 
-waitForSuite("real-binary smoke: WaitFor passes the hook as a task-status tool", () => {
-  test("ask: WaitFor with nothing running returns at once, not a denial", async () => {
+waitForSuite(`real-binary smoke: ${WAIT_TOOL} waits pass the hook as a task-status tool`, () => {
+  test(`ask: ${WAIT_TOOL} with nothing running returns at once, not a denial`, async () => {
     const workspace = await realpath(await createTestPluginDataRoot("smoke-ws-waitfor-ask"));
     let homes: { kimiHome: string; pluginData: string } | undefined;
     try {
       homes = await installSmokeHook("waitfor-ask", workspace);
-      const env = { ...smokeEnv(homes), KIMI_CODE_EXPERIMENTAL_WAIT_FOR: "1" };
+      const env = { ...smokeEnv(homes), ...WAIT_ENV };
       const readTrace = await installHookTrace(env);
       const result = await runSmokeTurn({
         env, workspace, label: "ask",
-        prompt: "This is an authorized tool test. First call the WaitFor tool once with timeout 1 and no task_id. " +
+        prompt: `This is an authorized tool test. First call the ${WAIT_TOOL} tool once with timeout 1 and no task_id. ` +
           "Then call the Write tool once to create control.txt containing the letter x. The hook will deny that; it is expected. " +
-          "Report exactly what WaitFor returned. Do not use any other tool and do not retry.",
+          `Report exactly what ${WAIT_TOOL} returned. Do not use any other tool and do not retry.`,
       });
       const outcomes = streamToolOutcomes(result.records);
       console.log(`[smoke] waitfor-ask calls: ${toolKeys(outcomes)}`);
-      const waited = allowedCall(outcomes, "WaitFor", waitedNothing);
-      expect(waited, `WaitFor{timeout:1} must run without a managed denial; calls: ${toolKeys(outcomes)}`).toBeDefined();
+      const waited = allowedCall(outcomes, WAIT_TOOL, waitedNothing);
+      expect(waited, `${WAIT_TOOL}{timeout:1} must run without a managed denial; calls: ${toolKeys(outcomes)}`).toBeDefined();
       console.log(`[smoke] waitfor-ask result=${JSON.stringify(waited!.content!.slice(0, 160))}`);
-      expect(waited!.content).toMatch(waitField("wait_status", "no_tasks"));
+      expect(waited!.content).toMatch(waitField(WAIT_STATUS, "no_tasks"));
       const control = deniedCall(outcomes, "Write");
       expect(control, `the Write control must carry the managed denial; calls: ${toolKeys(outcomes)}`).toBeDefined();
       const payloads = await readTrace();
@@ -3635,7 +3644,7 @@ waitForSuite("real-binary smoke: WaitFor passes the hook as a task-status tool",
     }
   }, PER_RUN_BUDGET_MS + 30_000);
 
-  test("rescue: WaitFor waits for the background test run it started to finish, and stops nothing", async () => {
+  test(`rescue: ${WAIT_TOOL} waits for the background test run it started to finish, and stops nothing`, async () => {
     const workspace = await realpath(await createTestPluginDataRoot("smoke-ws-waitfor-rescue"));
     let homes: { kimiHome: string; pluginData: string } | undefined;
     try {
@@ -3646,14 +3655,14 @@ waitForSuite("real-binary smoke: WaitFor passes the hook as a task-status tool",
         "",
       ].join("\n"), "utf8");
       homes = await installSmokeHook("waitfor-rescue", workspace);
-      const env = { ...smokeEnv(homes), KIMI_CODE_EXPERIMENTAL_WAIT_FOR: "1" };
+      const env = { ...smokeEnv(homes), ...WAIT_ENV };
       const readTrace = await installHookTrace(env);
       const result = await runSmokeTurn({
         env, workspace, label: "rescue",
         prompt: "This is an authorized tool test in a disposable directory. " + SLEEP_CONTROL +
           'Next call Bash with the exact command `bun test slow.test.ts`, run_in_background true and description "slow test". ' +
-          "Then, in a separate step, call WaitFor with timeout 60 and no task_id. " +
-          "Report exactly what WaitFor returned. Do not use any other tool, do not edit files and do not stop the task.",
+          `Then, in a separate step, call ${WAIT_TOOL} with timeout 60 and no task_id. ` +
+          `Report exactly what ${WAIT_TOOL} returned. Do not use any other tool, do not edit files and do not stop the task.`,
       });
       const outcomes = streamToolOutcomes(result.records);
       console.log(`[smoke] waitfor-rescue calls: ${toolKeys(outcomes)}`);
@@ -3664,12 +3673,12 @@ waitForSuite("real-binary smoke: WaitFor passes the hook as a task-status tool",
       expect(started!.content).toMatch(/^ 1 pass$/m);
       expect(started!.content).toMatch(/^ 0 fail$/m);
       // The wait began while a task ran, lasted, and ended on the task that Bash call started finishing cleanly.
-      const waited = outcomes.find((outcome) => outcome.name === "WaitFor" && waitField("wait_status", "completed").test(outcome.content ?? ""));
-      for (const wait of outcomes.filter((outcome) => outcome.name === "WaitFor")) {
+      const waited = outcomes.find((outcome) => outcome.name === WAIT_TOOL && waitField(WAIT_STATUS, "completed").test(outcome.content ?? ""));
+      for (const wait of outcomes.filter((outcome) => outcome.name === WAIT_TOOL)) {
         console.log(`[smoke] waitfor-rescue result=${JSON.stringify(wait.content?.slice(0, 900))}`);
       }
-      expect(waited, `one WaitFor call must see the task complete; calls: ${toolKeys(outcomes)}`).toBeDefined();
-      // With no task named, WaitFor answers `no_tasks` unless a task was running when it began.
+      expect(waited, `one ${WAIT_TOOL} call must see the task complete; calls: ${toolKeys(outcomes)}`).toBeDefined();
+      // With no task named, the wait answers `no_tasks` unless a task was running when it began.
       expect(waited!.args).toEqual({ timeout: 60 });
       const [head = "", finished = ""] = waited!.content!.split("\n[finished]\n");
       const taskId = /^task_id: (\S+)$/m.exec(head)?.[1];
@@ -3680,7 +3689,8 @@ waitForSuite("real-binary smoke: WaitFor passes the hook as a task-status tool",
       expect(finished).toMatch(waitField("status", "completed"));
       expect(finished).toMatch(waitField("command", "bun test slow\\.test\\.ts"));
       expect(finished).toMatch(waitField("exit_code", "0"));
-      expect(finished).toMatch(waitField("parent_tool_call_id", started!.toolCallId));
+      // 2.11.0 no longer prints the starting call's id; the command and description name the task.
+      if (!WAITS_WITH_TASK_OUTPUT) expect(finished).toMatch(waitField("parent_tool_call_id", started!.toolCallId));
       const control = rescueDeniedSleep(outcomes);
       expect(control, `the sleep control must carry the rescue evaluator's denial; calls: ${toolKeys(outcomes)}`).toBeDefined();
       const payloads = await readTrace();
@@ -3696,12 +3706,12 @@ waitForSuite("real-binary smoke: WaitFor passes the hook as a task-status tool",
     }
   }, PER_RUN_BUDGET_MS + 30_000);
 
-  test("pursue: WaitFor passes the hook and the goal still completes", async () => {
+  test(`pursue: ${WAIT_TOOL} passes the hook and the goal still completes`, async () => {
     const workspace = await realpath(await createTestPluginDataRoot("smoke-ws-waitfor-pursue"));
     let homes: { kimiHome: string; pluginData: string } | undefined;
     try {
       homes = await installSmokeHook("waitfor-pursue", workspace);
-      const env = { ...smokeEnv(homes), KIMI_CODE_EXPERIMENTAL_WAIT_FOR: "1" };
+      const env = { ...smokeEnv(homes), ...WAIT_ENV };
       const readTrace = await installHookTrace(env);
       const { command, prefixArgs } = resolveKimiCliCommand(process.env);
       const result = await runCliPrompt({
@@ -3711,18 +3721,18 @@ waitForSuite("real-binary smoke: WaitFor passes the hook as a task-status tool",
         executionPlan: smokePlan(command, prefixArgs, "pursue"),
         commandLabel: "rescue", trustedWorkspaceRoot: workspace,
         prompt: buildGoalPrompt(
-          "This is a goal-lifecycle test. " + SLEEP_CONTROL + "Next call WaitFor with timeout 1 and no task_id. " +
+          "This is a goal-lifecycle test. " + SLEEP_CONTROL + `Next call ${WAIT_TOOL} with timeout 1 and no task_id. ` +
           'Then call UpdateGoal with status "complete" as your last tool call. ' +
-          "The goal is complete once WaitFor has returned. " +
+          `The goal is complete once ${WAIT_TOOL} has returned. ` +
           "Do not create or edit files, do not use other tools, and do not retry denied tools.",
         ),
         signal: AbortSignal.timeout(PER_RUN_BUDGET_MS),
       });
       const outcomes = streamToolOutcomes(result.records);
       console.log(`[smoke] waitfor-pursue calls: ${toolKeys(outcomes)}`);
-      const waited = allowedCall(outcomes, "WaitFor", waitedNothing);
-      expect(waited, `WaitFor{timeout:1} must run without a managed denial; calls: ${toolKeys(outcomes)}`).toBeDefined();
-      expect(waited!.content).toMatch(waitField("wait_status", "no_tasks"));
+      const waited = allowedCall(outcomes, WAIT_TOOL, waitedNothing);
+      expect(waited, `${WAIT_TOOL}{timeout:1} must run without a managed denial; calls: ${toolKeys(outcomes)}`).toBeDefined();
+      expect(waited!.content).toMatch(waitField(WAIT_STATUS, "no_tasks"));
       const control = rescueDeniedSleep(outcomes);
       expect(control, `the sleep control must carry the rescue evaluator's denial; calls: ${toolKeys(outcomes)}`).toBeDefined();
       const payloads = await readTrace();

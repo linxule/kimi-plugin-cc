@@ -244,6 +244,22 @@ describe("runCliPrompt", () => {
     }
   });
 
+  test("refuses a prompt that kimi would parse as options, before spawning", async () => {
+    const root = await createTestPluginDataRoot("cli-client-dash-prompt");
+    const spawnSpy = spyOn(childProcess, "spawn");
+    try {
+      for (const prompt of ["-C", "-Cp continue the work", "--file=/etc/hosts", "- a bullet"]) {
+        await expect(runCliPrompt(mockOptions({ cwd: root, records: [], prompt }))).rejects.toMatchObject({
+          code: "CLI_PROMPT_UNBOUND", stage: "cli-client.pre-spawn",
+        });
+      }
+      expect(spawnSpy).not.toHaveBeenCalled();
+    } finally {
+      spawnSpy.mockRestore();
+      await cleanupTestPath(root);
+    }
+  });
+
   test.each(["2.8.0", "2.8.1"])("pins the local environment on exact %s candidate and currently certified production spawns", async (version) => {
     const root = await createTestPluginDataRoot("cli-client-local-environment");
     const originalSpawn = childProcess.spawn;
@@ -331,7 +347,7 @@ describe("runCliPrompt", () => {
       await writeFile(path.join(agentDir, "wire.jsonl"), `${JSON.stringify({ type: "environment.set_binding", environmentId: "local", cwd: root })}\n`);
       await writeFile(path.join(agentDir, "..", "..", "state.json"), JSON.stringify({ id: sessionId, cwd: root, environmentCwd: root }));
       options.resumeSessionId = sessionId;
-      for (const candidate of ["2.8.0", "2.8.1", "2.9.0", "2.9.1", "2.10.0", "2.10.1"]) {
+      for (const candidate of ["2.8.0", "2.8.1", "2.9.0", "2.9.1", "2.10.0", "2.10.1", "2.10.2", "2.11.0"]) {
         options.env.KIMI_PLUGIN_CC_SMOKE_V2_CANDIDATE = candidate;
         await runCliPrompt(options);
         expect(capturedArgs).toEqual([
@@ -353,7 +369,7 @@ describe("runCliPrompt", () => {
         ]);
       }
       // An unlisted plain 2.x >= 2.8.0 borrows the fresh-print argv of the row below it (G1).
-      for (const candidate of ["2.8.2", "2.9.0", "2.9.2", "2.10.2"]) {
+      for (const candidate of ["2.8.2", "2.9.0", "2.9.2", "2.10.3"]) {
         options.env.KIMI_PLUGIN_CC_SMOKE_V2_CANDIDATE = candidate;
         await runCliPrompt(options);
         expect(capturedArgs).toEqual([
@@ -2455,7 +2471,7 @@ describe("runCliPromptWithBudget", () => {
   });
 });
 
-test.each(["2.10.0", "2.10.1"])("managed %s children ignore ambient config watching without changing the host", (kimiVersion) => {
+test.each(["2.10.0", "2.10.1", "2.10.2", "2.11.0"])("managed %s children ignore ambient config watching without changing the host", (kimiVersion) => {
   const env = { KIMI_CODE_WATCH: "1" };
   const child = buildKimiCliEnvironment({
     cwd: process.cwd(), env,

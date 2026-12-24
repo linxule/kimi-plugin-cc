@@ -18,6 +18,8 @@
 //   KIMI_PLUGIN_CC_MOCK_NO_SESSION_STORE       set "1" to skip writing state.json + wire.jsonl
 //   KIMI_PLUGIN_CC_MOCK_JOURNAL_PROMPT_OVERRIDE override prompt text written into wire.jsonl
 //   KIMI_PLUGIN_CC_MOCK_OMIT_SYSTEM_VERSION    set "1" to omit the system.version meta line
+//   KIMI_PLUGIN_CC_MOCK_PROMPT_METADATA        set "1" to index the session and store the prompt as its title and
+//                                              lastPrompt when the turn starts, as 2.11.0 print does
 
 import { decideHookOutcome } from "../../runtime/hooks/approval-policy.js";
 import { randomUUID } from "node:crypto";
@@ -90,15 +92,27 @@ async function main(): Promise<void> {
   if (kimiHome && !process.argv.includes("-r") && process.env.KIMI_PLUGIN_CC_MOCK_NO_SESSION_STORE !== "1") {
     const dir = path.join(kimiHome, "sessions/wd_mock", sessionId);
     await mkdir(path.join(dir, "agents/main"), { recursive: true });
+    const argv = process.argv.slice(2);
+    const promptArg = argv.indexOf("-p");
+    const argvPrompt = promptArg >= 0 ? argv[promptArg + 1] ?? "" : "";
+    // Print submits a `/goal` prompt's objective, its whitespace collapsed, as the turn's text.
+    const goal = /^\/goal(?:\s|$)/.test(argvPrompt.trim());
+    const prompt = goal
+      ? argvPrompt.trim().replace(/^\/goal/, "").trim().split(/\s+/).filter((token, index) => index > 0 || token !== "--").join(" ")
+      : argvPrompt;
+    const stored = prompt.replace(/\s+/g, " ").trim().slice(0, 4000);
+    const promptMetadata = process.env.KIMI_PLUGIN_CC_MOCK_PROMPT_METADATA === "1";
     await writeFile(path.join(dir, "state.json"), JSON.stringify({
       id: sessionId,
       version: 2,
       cwd: process.cwd(),
       createdAt: Date.now(),
+      ...(promptMetadata ? { title: stored.slice(0, 200), titleKind: "replaceable", lastPrompt: stored } : {}),
     }));
-    const argv = process.argv.slice(2);
-    const promptArg = argv.indexOf("-p");
-    const prompt = promptArg >= 0 ? argv[promptArg + 1] ?? "" : "";
+    if (promptMetadata) {
+      await writeFile(path.join(kimiHome, "session_index.jsonl"),
+        `${JSON.stringify({ sessionId, sessionDir: dir, workDir: process.cwd() })}\n`);
+    }
     const text = process.env.KIMI_PLUGIN_CC_MOCK_JOURNAL_PROMPT_OVERRIDE ?? prompt;
     await writeFile(path.join(dir, "agents/main/wire.jsonl"), [
       JSON.stringify({ type: "metadata", protocol_version: "1.5", created_at: Date.now() }),
@@ -241,6 +255,11 @@ function recordsForScenario(name: string): AssistantContentRecord[] {
           ].join("\n"),
         },
       ];
+
+    // The turn started and then failed: print exits without a resume hint.
+    case "turn-failure":
+      process.stderr.write("error: failed to run prompt: the provider rejected the request\n");
+      process.exit(1);
 
     default:
       process.stderr.write(`mock-kimi-cli: unknown scenario "${name}"\n`);

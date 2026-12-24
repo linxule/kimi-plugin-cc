@@ -32,6 +32,8 @@ import { describe, expect, test } from "bun:test";
 import stock290Pins from "./pins-2.9.0.json" with { type: "json" };
 import stock2100Pins from "./pins-2.10.0.json" with { type: "json" };
 import stock2101Pins from "./pins-2.10.1.json" with { type: "json" };
+import stock2102Pins from "./pins-2.10.2.json" with { type: "json" };
+import stock2110Pins from "./pins-2.11.0.json" with { type: "json" };
 import stock291Pins from "./pins-2.9.1.json" with { type: "json" };
 import { KIMI_V2_RELEASES, kimiVersionsWith } from "../../runtime/kimi-releases.js";
 import { PLAN_PAIR_BOOKKEEPING } from "../../runtime/native-v2-preflight.js";
@@ -227,7 +229,9 @@ const HASHES_2_8_0: Record<string, string> = {
 };
 
 const PINNED_HASHES: Record<string, Record<string, string>> = {
+  "2.11.0": stock2110Pins,
   "2.10.1": stock2101Pins,
+  "2.10.2": stock2102Pins,
   "2.10.0": stock2100Pins,
   "2.9.1": stock291Pins,
   "2.9.0": stock290Pins,
@@ -309,12 +313,23 @@ const stock29Layout = (version: string) => versionAtLeast(version, 2, 9);
 const INVALID_ARGUMENT_RETRY: ReadonlySet<string> = new Set(["2.8.0", "2.8.1", "2.9.0"]);
 const isStock29 = SOURCE !== undefined && existsSync(SOURCE) && stock29Layout(upstreamVersion());
 const isStock210 = isStock29 && upstreamAtLeast(2, 10);
-const isStock2101 = isStock210 && upstreamVersion() === "2.10.1";
+/** 2.11.0 moved subagent, task and MCP agent code under `features/` and rebuilt the tool-executor hook composition. */
+const stock211Layout = (version: string) => versionAtLeast(version, 2, 11);
+const isStock211 = isStock210 && upstreamAtLeast(2, 11);
+// These tags share the composed services, ACP binding and outbox shutdown paths.
+const hasComposedServices = isStock210 && upstreamVersion() !== "2.10.0";
+const subagentDir = isStock211 ? `${CORE}/features/subagent/session` : `${CORE}/session/subagent`;
+const taskDir = isStock211 ? `${CORE}/features/task/agent` : `${CORE}/agent/task`;
+const taskToolsDir = (version: string) => stock211Layout(version) ? `${CORE}/features/task/tools` : `${CORE}/agent/tools/task`;
+const mcpDir = isStock211 ? `${CORE}/features/mcp/agent` : `${CORE}/agent/mcp`;
+const agentToolPath = isStock211 ? `${CORE}/features/subagent/tools/agent/agentTool.ts` : `${CORE}/agent/tools/agent/agentTool.ts`;
 const providerErrors = isStock210 ? "features/providerCatalog/catalog" : isStock29 ? "provider-catalog" : "llm-adapter/contract";
 const lifecyclePath = (version: string) => stock29Layout(version)
   ? `${CORE}/project/sessionLifecycle/sessionLifecycleService.ts`
   : `${CORE}/workspace/sessionLifecycle/sessionLifecycleService.ts`;
 const trustModule = isStock29 ? "project/projectTrust" : "workspace/workspaceTrust";
+// The SDK's setPlanMode is the host's explicit plan toggle; print never calls it.
+const SDK_PLAN_ENTRY = isStock211 ? "input.enabled ? agent.enterPlan() : agent.cancelPlan()," : "return agent.enterPlan()";
 
 suite("native-v2 tag scan (>= 2.8.0 floor): the no-plan construction holds at this source tree", () => {
   test("the tag meets the >= 2.8.0 floor, is pinned, and its load-bearing files are byte-identical", () => {
@@ -328,6 +343,18 @@ suite("native-v2 tag scan (>= 2.8.0 floor): the no-plan construction holds at th
     }
   });
 
+  if (isStock210 && upstreamVersion() === "2.10.2") test("print and child turns wait for startup before dispatch", () => {
+    const print = read(`${CLI}/cli/v2/run-v2-print.ts`);
+    orderedIndexes(print, [
+      "async function runNativeTurn(", "await loop.ready();", "const { id } = loop.submit(",
+    ], "first print submission");
+    const child = read(`${subagentDir}/runAgentTurn.ts`);
+    orderedIndexes(child, [
+      "options.signal.throwIfAborted();", "await loop.ready();", "options.signal.throwIfAborted();",
+      "if (request.kind === 'retry')", "retry: () => loop.retry()", "const { id } = loop.submit(",
+    ], "cancellation during child startup must precede retry or submission");
+  });
+
   if (isStock29) test("stock ACP creates a local session without a prompt and local resume follows the verified root", () => {
     const server = read(`${ACP}/server.ts`);
     const create = server.slice(server.indexOf("async newSession("), server.indexOf("async unstable_forkSession("));
@@ -335,7 +362,7 @@ suite("native-v2 tag scan (>= 2.8.0 floor): the no-plan construction holds at th
     expect(create).toContain("environmentId: 'local'");
     expect(create).toContain("this.activateSession(meta.id)");
     expect(create).not.toContain(".prompt(");
-    if (isStock2101) {
+    if (hasComposedServices) {
       orderedIndexes(create, [
         "await this.ensureAuthed()", "this.klient.global.sessions.create({",
         "environmentId: 'local'", "sessionId: meta.id", "this.activateSession(meta.id)",
@@ -360,6 +387,12 @@ suite("native-v2 tag scan (>= 2.8.0 floor): the no-plan construction holds at th
   test("nothing calls the emitter's final allow; plan-file allow sits behind skipPermitting", () => {
     const sites = filesContaining([CORE, CORE_RUNTIME, CLI, KAP, SDK, KLIENT, ACP], ".allow()");
     expect(sites).toEqual([]);
+    if (isStock211) {
+      // The emitter is deleted, so no allow of any spelling is left to produce.
+      expect(filesContaining([CORE, CORE_RUNTIME, CLI, KAP, SDK, KLIENT, ACP], /\ballow: true\b/)).toEqual([]);
+      expect(existsSync(abs(`${CORE}/agent/toolExecutor/beforeToolExecuteEvent.ts`))).toBe(false);
+      return;
+    }
     expect(filesContaining([CORE, CORE_RUNTIME, CLI, KAP, SDK, KLIENT, ACP], /\ballow: true\b/)).toEqual([
       `${CORE}/agent/toolExecutor/beforeToolExecuteEvent.ts`,
     ]);
@@ -383,7 +416,7 @@ suite("native-v2 tag scan (>= 2.8.0 floor): the no-plan construction holds at th
   });
 
   test("host plan entry stays explicit and outside the print runner", () => {
-    expect(read(`${SDK}/sdk-rpc-client-v2.ts`)).toContain("return agent.enterPlan()");
+    expect(read(`${SDK}/sdk-rpc-client-v2.ts`)).toContain(SDK_PLAN_ENTRY);
     expect(read(`${KLIENT}/core/facade/agent.ts`)).toContain(
       "enterPlan: () => call(scope, 'agentPlanService', 'enter', []) as Promise<void>",
     );
@@ -400,11 +433,22 @@ suite("native-v2 tag scan (>= 2.8.0 floor): the no-plan construction holds at th
     expect(runner).not.toContain("setPlanMode(");
     expect(runner).toContain("environmentId: opts.environment");
     expect(runner).toContain("environmentCwd: opts.environmentCwd");
-    expect(runner).toContain("permissionMode.setMode('auto')");
-    expect(runner).toContain("agent.accessor.get(IAgentPermissionModeService).setMode('auto')");
+    if (isStock211) {
+      // One call covers fresh and resumed sessions, inside the run gate and before the turn.
+      orderedIndexes(runner, [
+        "resolved.session.accessor.get(ISessionRunGate).begin();",
+        "const permission = resolved.agent.accessor.get(IAgentPermissionModeService);",
+        "permission.setMode('auto');",
+        "await runTurnOnce();",
+      ], "print forces auto before its turn");
+      expect(runner.split("setMode('auto')").length - 1).toBe(1);
+    } else {
+      expect(runner).toContain("permissionMode.setMode('auto')");
+      expect(runner).toContain("agent.accessor.get(IAgentPermissionModeService).setMode('auto')");
+    }
     const sdkClient = read(`${SDK}/sdk-rpc-client-v2.ts`);
     expect(sdkClient).toContain("override async setPlanMode(");
-    expect(sdkClient).toContain("return agent.enterPlan()");
+    expect(sdkClient).toContain(SDK_PLAN_ENTRY);
   });
 
   test("environment and workspace-trust dependencies are explicitly reviewed", () => {
@@ -453,13 +497,13 @@ suite("native-v2 tag scan (>= 2.8.0 floor): the no-plan construction holds at th
     expect(snapshot).toBeGreaterThan(accepted);
     // 2.10.1 removed the REST binding route. The plugin uses owned local ACP
     // on that row; retain the route check on every earlier tag.
-    if (!isStock2101) expect(read(`${KAP}/routes/environment.ts`)).toContain("path: '/sessions/{session_id}/environment'");
+    if (!hasComposedServices) expect(read(`${KAP}/routes/environment.ts`)).toContain("path: '/sessions/{session_id}/environment'");
     const start = read(`${KAP}/start.ts`);
     expect(start).toContain("extractWsBearerToken(req.headers['sec-websocket-protocol'])");
     orderedIndexes(start, [
       "ok = await validateCredential(candidate)",
-      ...(isStock2101 ? ["if (!ok)", "401 Unauthorized", "return;", "await proxyHostWebSocket("] : []),
-      isStock2101 ? "wssV1.handleUpgrade(req, socket, head" : "wss.handleUpgrade(req, socket, head",
+      ...(hasComposedServices ? ["if (!ok)", "401 Unauthorized", "return;", "await proxyHostWebSocket("] : []),
+      hasComposedServices ? "wssV1.handleUpgrade(req, socket, head" : "wss.handleUpgrade(req, socket, head",
     ], "authenticate before WebSocket upgrade");
   });
 
@@ -527,7 +571,7 @@ suite("native-v2 tag scan (>= 2.8.0 floor): the no-plan construction holds at th
     expect(runner).not.toContain("dispatchInput(");
     expect(runner).not.toContain("'/plan'");
     expect(runner).toContain("plan.cancel();");
-    expect(runner).toContain("await notePlanMode(agent, opts.session);");
+    expect(runner).toContain(isStock211 ? "await notePlanMode(agent, sessionId);" : "await notePlanMode(agent, opts.session);");
     expect(runner).toContain("default_plan_mode is not applied in print mode");
   });
 
@@ -549,6 +593,14 @@ suite("native-v2 tag scan (>= 2.8.0 floor): the no-plan construction holds at th
     expect(goal).toContain("blocked: 3");
     expect(goal).toContain("paused: 6");
     expect(goal).toContain("if (parsed.kind !== 'create') return undefined;");
+    if (isStock211) {
+      // The turn a goal run submits, and so its journal prompt and stored preview, is the whitespace-collapsed objective.
+      orderedIndexes(goal, ["const args = trimmed.replace(/^\\/goal/, '').trim();", "const parsed = parseGoalCommand(args);", "return { objective: parsed.objective, replace: parsed.replace };"], "headless goal parse");
+      orderedIndexes(sliceBetween(read(`${CLI}/tui/commands/goal.ts`), "export function parseGoalCommand(", "\n}\n"), [
+        "const tokens = args.split(/\\s+/);", "if (tokens[index] === '--') {", "const objective = tokens.slice(index).join(' ').trim();",
+      ], "goal objective");
+      orderedIndexes(runner, ["await runNativeGoalTurn(", "goalCreate.objective,"], "the goal turn submits the objective");
+    }
     expect(read(`${CLI}/cli/update/preflight.ts`)).toContain("env['KIMI_CODE_NO_AUTO_UPDATE']");
     expect(read(`${CLI}/cli/update/forced.ts`)).toContain("if (!isInteractive) return 'continue';");
     const swap = read(`${CLI}/cli/update/native-swap.ts`);
@@ -556,7 +608,7 @@ suite("native-v2 tag scan (>= 2.8.0 floor): the no-plan construction holds at th
     expect(swap).toContain("isAutoUpdateDisabledByEnv(deps.env)");
   });
 
-  test("every tool execution passes the reviewed before-execute emitter composition", () => {
+  if (!isStock211) test("every tool execution passes the reviewed before-execute emitter composition", () => {
     const callers = filesContaining([CORE], "fireBeforeExecute(");
     expect(callers).toEqual([
       `${CORE}/agent/toolExecutor/beforeToolExecuteEvent.ts`,
@@ -565,7 +617,7 @@ suite("native-v2 tag scan (>= 2.8.0 floor): the no-plan construction holds at th
     ]);
   });
 
-  test("the before-execute subscriber population is exactly the audited set", () => {
+  if (!isStock211) test("the before-execute subscriber population is exactly the audited set", () => {
     expect(filesContaining([CORE], "registerLegacyStarting(")).toEqual([
       `${CORE}/agent/toolExecutor/legacyHooks.ts`,
       `${CORE}/agent/toolExecutor/toolExecutor.ts`,
@@ -614,7 +666,7 @@ suite("native-v2 tag scan (>= 2.8.0 floor): the no-plan construction holds at th
     ], "watch environment overrides config");
   });
 
-  test("generic executors are constructed only inside the managed agent composition", () => {
+  if (!isStock211) test("generic executors are constructed only inside the managed agent composition", () => {
     expect(filesContaining([CORE, CORE_RUNTIME, CLI, KAP, SDK, KLIENT, ACP], "new ToolExecutor(")).toEqual([
       `${CORE}/agent/toolExecutor/toolExecutorService.ts`,
     ]);
@@ -625,7 +677,7 @@ suite("native-v2 tag scan (>= 2.8.0 floor): the no-plan construction holds at th
     expect(loop).toContain("executor.execute(");
   });
 
-  test("the shared hook registry keeps the legacy emitter ahead of every registered starting hook", () => {
+  if (!isStock211) test("the shared hook registry keeps the legacy emitter ahead of every registered starting hook", () => {
     const service = read(`${CORE}/agent/toolExecutor/toolExecutorService.ts`);
     expect(service).not.toContain("composeToolExecutorHooks(");
     orderedIndexes(service, [
@@ -672,7 +724,7 @@ suite("native-v2 tag scan (>= 2.8.0 floor): the no-plan construction holds at th
     );
   });
 
-  test("managed PreToolUse runs before the plan guard on the exact tag", () => {
+  if (!isStock211) test("managed PreToolUse runs before the plan guard on the exact tag", () => {
     const moved = "If either registration moves, hook-before-plan ordering becomes construction-order dependent; re-audit it.";
     const external = read(`${CORE}/features/externalHooks/agent/agentExternalHooksService.ts`);
     const tools = external.slice(external.indexOf("  private registerToolHooks(toolExecutor: IAgentToolExecutorService): void {"));
@@ -708,6 +760,232 @@ suite("native-v2 tag scan (>= 2.8.0 floor): the no-plan construction holds at th
     expect(check.indexOf("if (target !== undefined && (await this.writesOnlyPlanFile(context, target))) {")).toBeGreaterThan(gate);
   });
 
+  if (isStock211) test("every tool call runs through its agent's one registry-backed executor", () => {
+    const roots = [CORE, CORE_RUNTIME, CLI, KAP, SDK, KLIENT, ACP];
+    const servicePath = `${CORE}/agent/toolExecutor/toolExecutorService.ts`;
+    expect(filesContaining(roots, "new ToolExecutor(")).toEqual([servicePath]);
+    const service = read(servicePath);
+    orderedIndexes(service, [
+      "this.hookRegistry = createToolExecutorHookRegistry<AgentToolContext, AgentToolPreparation>();",
+      "const participants = this.hookRegistry.hook;",
+      "validating: (context) => participants.validating?.(context),",
+      "starting: (context) => participants.starting?.(context),",
+      "permitting: (context) => participants.permitting?.(context),",
+      "this.executor = new ToolExecutor([], {",
+      "hook: persistentHook,",
+    ], "the executor's hook forwards every decision point to the registry");
+    expect(filesContaining(roots, "executor.execute(")).toEqual([
+      `${CORE}/agent/shellCommand/shellCommandService.ts`,
+      `${CORE}/features/tower/sandbox/execTool.ts`,
+      `${CORE_RUNTIME}/loop/loop-actor.ts`,
+    ]);
+    // Nothing pauses or resumes a tool hook. The registry pauses a nonblocking hook that throws, and
+    // every tool hook is registered blocking; the decision chains never suspend one that throws; and
+    // nothing calls the registry's manual pause. A registration leaves only through its own disposable.
+    expect(service).toContain("private readonly hookRegistry: ToolExecutorHookRegistry<AgentToolContext, AgentToolPreparation>;");
+    expect([...new Set([...service.matchAll(/this\.hookRegistry\.(\w+)/g)].map((match) => match[1]))].sort())
+      .toEqual(["addToolImplementer", "hook", "remove"]);
+    const mount = sliceBetween(service, "  private mountHook(id: string, hook: AgentToolHook): void {", "\n  }\n");
+    expect([...mount.matchAll(/point: '(\w+)'/g)].map((match) => match[1])).toEqual(["validating", "starting", "beforeExecute", "observe"]);
+    expect(mount).not.toContain("blocking");
+    expect(filesContaining(roots, "addToolHook(")).toEqual([servicePath]);
+    expect(filesContaining(roots, "addToolImplementer(")).toEqual([servicePath]);
+    const hooks = read(`${CORE_RUNTIME}/hook/registry.ts`);
+    expect(hooks).toContain("const mode: HookMode = !implementer && registration.blocking === false ? 'nonblocking' : 'blocking';");
+    expect(hooks).toContain("if (item.mode === 'nonblocking') control.notify(item, args);");
+    expect(read(`${CORE_RUNTIME}/hook/tool-executor/registry.ts`)).not.toMatch(/control\.(?:fail|suspend|notify)\(/);
+    expect(service).not.toMatch(/\.(?:pause|resume)\(/);
+    expect(filesContaining(roots, /[rR]egistry\.(?:pause|resume)\(/)).toEqual([]);
+    // The legacy emitter, its adapter and its allow channel no longer exist.
+    for (const gone of ["fireBeforeExecute(", "registerLegacyStarting(", "legacyStartingDecision(", "skipPermitting"]) {
+      expect(filesContaining(roots, gone), gone).toEqual([]);
+    }
+    for (const rel of [
+      `${CORE}/agent/toolExecutor/beforeToolExecuteEvent.ts`, `${CORE}/agent/toolExecutor/legacyHooks.ts`,
+      `${CORE}/tool/executor/legacy-adapter.ts`, `${CORE}/tool/executor/tool-executor.ts`, `${CORE_RUNTIME}/hook/result.ts`,
+    ]) expect(existsSync(abs(rel)), rel).toBe(false);
+  });
+
+  if (isStock211) test("the participants at each tool decision point are the audited set", () => {
+    const executor = `${CORE}/agent/toolExecutor`;
+    const gate = `${CORE}/agent/permissionGate`;
+    // Every package print loads.
+    const population = (needle: string | RegExp) => filesContaining([CORE, CORE_RUNTIME, CLI, KAP, SDK, KLIENT, ACP], needle);
+    expect(population("registerHook(")).toEqual([
+      `${CORE}/agent/agentsMdReminder/agentsMdReminderService.ts`,
+      `${CORE}/agent/toolDedupe/toolDedupeService.ts`,
+      `${executor}/toolExecutor.ts`,
+      `${executor}/toolExecutorService.ts`,
+      `${CORE}/agent/toolPolicy/toolPolicyService.ts`,
+      `${CORE}/features/btw/btwService.ts`,
+      `${CORE}/features/fileHistory/fileHistoryService.ts`,
+      `${CORE}/features/goal/goalService.ts`,
+      `${CORE}/features/plan/planService.ts`,
+      `${CORE}/features/task/agent/taskService.ts`,
+      `${CORE}/features/toolSelect/toolSelectService.ts`,
+      `${CORE}/features/tower/towerService.ts`,
+    ]);
+    expect(population("registerArgumentRewriter(")).toEqual([
+      `${executor}/toolExecutor.ts`, `${executor}/toolExecutorService.ts`,
+      `${CORE}/features/externalHooks/agent/agentExternalHooksService.ts`,
+    ]);
+    expect(population("registerPermitting(")).toEqual([
+      `${gate}/permissionGateService.ts`, `${executor}/toolExecutor.ts`, `${executor}/toolExecutorService.ts`,
+    ]);
+    expect(population("registerResultSettler(")).toEqual([
+      `${executor}/toolExecutor.ts`, `${executor}/toolExecutorService.ts`, `${executor}/toolResultPipelineService.ts`,
+    ]);
+    expect(population("registerAuthorization(")).toEqual([
+      `${gate}/permissionGate.ts`, `${gate}/permissionGateService.ts`,
+      `${CORE}/agent/shellCommand/shellCommandService.ts`,
+      `${CORE}/features/goal/goalService.ts`, `${CORE}/features/plan/planService.ts`,
+    ]);
+    expect(population("registerReviewer(")).toEqual([
+      `${gate}/permissionGate.ts`, `${gate}/permissionGateService.ts`, `${CORE}/features/autoReview/reviewService.ts`,
+    ]);
+    // Tool selection is the only participant beside the external hook at `validating`, and it can only reject.
+    expect(population(/\bvalidating(?:: \(|\()/)).toEqual([
+      `${executor}/toolExecutorService.ts`, `${CORE}/features/toolSelect/toolSelectService.ts`,
+      `${CORE_RUNTIME}/hook/tool-executor/registry.ts`,
+    ]);
+    const select = sliceBetween(read(`${CORE}/features/toolSelect/toolSelectService.ts`), "      validating: (context) => {", "      starting: (context) => {");
+    expect(select).toContain("reject: text,");
+    expect(select).not.toMatch(/\bargs\b/);
+    // The executor applies a rewrite from whichever phase returns one. That nothing after `validating`
+    // returns one is held by these return types and by the participants being the files listed here.
+    const types = read(`${CORE_RUNTIME}/tool/types.ts`);
+    expect(types).toContain("export type ToolStartingDecision = ToolCallRejection;");
+    orderedIndexes(types, [
+      "  starting?(", "  ): ToolStartingDecision | void | Promise<ToolStartingDecision | void>;",
+      "  permitting?(", "  ): ToolCallRejection | void | Promise<ToolCallRejection | void>;",
+    ], "later decision points return a rejection or nothing");
+    expect(filesContaining([CORE], /\bstarting(?:: \(|\()/)).toEqual([
+      `${executor}/toolExecutorService.ts`, `${CORE}/agent/toolPolicy/toolPolicyService.ts`,
+      `${CORE}/features/btw/btwService.ts`, `${CORE}/features/plan/planService.ts`,
+      `${CORE}/features/toolSelect/toolSelectService.ts`, `${CORE}/features/tower/towerService.ts`,
+    ]);
+    expect(population(/\bpermitting(?:: \(|\()/)).toEqual([
+      `${executor}/toolExecutorService.ts`, `${CORE_RUNTIME}/hook/tool-executor/registry.ts`,
+    ]);
+    // The swarm batch rule is a loop hook.
+    expect(population("registerToolBatchStarting(")).toEqual([]);
+    expect(population("point: 'tool.batch-starting'")).toEqual([`${CORE}/features/swarm/agent/swarmService.ts`]);
+  });
+
+  if (isStock211) test("validating may reject or rewrite, starting and permitting only reject, and all three precede execution", () => {
+    const chain = read(`${CORE_RUNTIME}/hook/tool-executor/registry.ts`);
+    orderedIndexes(sliceBetween(chain, "function rewriteDecisions(", "async function firstRejection("), [
+      "if (decision === undefined) return visit(index + 1, current, rewritten);",
+      "if ('reject' in decision) return decision;",
+      "return visit(index + 1, Object.assign({}, current, { args: decision.args }), true);",
+    ], "a rejection ends the validating chain");
+    expect(sliceBetween(chain, "async function firstRejection(", "function chains<")).toContain("if (decision !== undefined) return decision;");
+    orderedIndexes(sliceBetween(chain, "function chains<", "async beforeExecute("), [
+      "validating(items, [context], control) {", "return rewriteDecisions(items, context, control);",
+      "starting(items, [context], control) {", "return firstRejection(items, context, control);",
+      "permitting(items, [context], control) {", "return firstRejection(items, context, control);",
+    ], "decision chains");
+    const registry = read(`${CORE_RUNTIME}/hook/registry.ts`);
+    expect(registry).toContain("const items = [...groups.values()].flatMap((group) => group.filter((item) => item.point === point && !item.paused));");
+    expect(registry).toContain("if (implementer) assertImplementerAvailable(point);");
+    const executor = read(`${CORE_RUNTIME}/tool/tool-executor.ts`);
+    orderedIndexes(executor, [
+      "const validating = this.decide('validate', (ctx) => this.host.hook?.validating?.(ctx));",
+      "if (isPromiseLike(validating)) await validating;",
+      "const synthetic = await this.prepare(tool);",
+      "await this.decide('starting', (ctx) => this.host.hook?.starting?.(ctx));",
+      "await this.decide('permitting', (ctx) => this.host.hook?.permitting?.(ctx));",
+      "await this.host.hook?.beforeExecute?.(this.decisionContext());",
+      "returned = await tool.execute(toolContext);",
+    ], "tool-executor phases");
+    expect(executor).toContain("throw new ToolStop(rejected(phase, decision.reject, decision.data), decision.result);");
+  });
+
+  if (isStock211) test("managed PreToolUse is the validating implementer; the plan guard and every final approval sit behind it", () => {
+    const roots = [CORE, CORE_RUNTIME, CLI, KAP, SDK, KLIENT, ACP];
+    const moved = "If this registration moves, hook-before-plan ordering must be re-audited.";
+    const external = read(`${CORE}/features/externalHooks/agent/agentExternalHooksService.ts`);
+    expect(sliceBetween(external, "  private registerToolHooks(toolExecutor: IAgentToolExecutorService): void {", "\n  }\n"), moved)
+      .toContain("toolExecutor.registerArgumentRewriter((context) => this.runPreToolUse(context)),");
+    expect(external.split("this.runPreToolUse(").length - 1, moved).toBe(1);
+    expect(read(`${CORE}/agent/toolExecutor/toolExecutorService.ts`), moved).toContain(
+      "registerArgumentRewriter(hook: AgentToolArgsRewriteHook): IDisposable {\n    return this.mountImplementer({ point: 'validating', hook });",
+    );
+    orderedIndexes(external, [
+      "await this.runner.trigger('PreToolUse'", "blockDecision('PreToolUse', results)", "if (block !== undefined)",
+      "updatedInputDecision(results)", "return { args: mutation.value }",
+    ], "hook denial before optional argument replacement");
+
+    const plan = read(`${CORE}/features/plan/planService.ts`);
+    expect(sliceBetween(plan, "  private registerPlanGuard(toolExecutor: IAgentToolExecutorService): IDisposable {", "\n  }\n"), moved).toContain(
+      "return toolExecutor.registerHook({\n      starting: (context) => this.guardToolExecution(context),",
+    );
+    const guard = sliceBetween(plan, "  private async guardToolExecution(", "  private async authorizeToolExecution(");
+    orderedIndexes(guard, [
+      "if (plan === null) return undefined;", "if (toolName === 'Write' || toolName === 'Edit') {",
+      "if (target !== undefined && (await this.writesOnlyPlanFile(context, target))) return undefined;",
+    ], "the plan guard only refuses, and only in plan mode");
+    expect(guard).not.toContain("final");
+
+    // A final approval ends permission evaluation at `permitting`, after PreToolUse judged the call.
+    const counts = Object.fromEntries(filesContaining(roots, "final: true").map((rel) => [rel, read(rel).split("final: true").length - 1]));
+    expect(counts).toEqual({
+      [`${CORE}/agent/shellCommand/shellCommandService.ts`]: 1,
+      [`${CORE}/features/plan/planService.ts`]: 2,
+    });
+    orderedIndexes(plan.slice(plan.indexOf("  private async authorizeToolExecution(")), [
+      "if (plan === null) return undefined;",
+      "if (toolName === 'ExitPlanMode') {",
+      "const decision = await this.review.requestApproval(toPermissionPolicyContext(context));",
+      "return { kind: 'approve', final: true, executionMetadata: decision.executionMetadata };",
+      "if (target !== undefined && (await this.writesOnlyPlanFile(context, target))) {",
+      "return { kind: 'approve', final: true };",
+    ], "both plan approvals require an armed plan");
+    expect(plan).toContain("this._register(permissionGate.registerAuthorization((decisionContext) => this.authorizeToolExecution(decisionContext)));");
+    const shell = read(`${CORE}/agent/shellCommand/shellCommandService.ts`);
+    expect(shell).toContain("context.context.origin === 'shellCommand' ? { kind: 'approve', final: true } : undefined,");
+    expect(shell).toContain("this.toolExecutor.executor.execute(call, { origin: 'shellCommand', turnId: -1 });");
+    expect(filesContaining(roots, "origin: 'shellCommand'")).toEqual([`${CORE}/agent/shellCommand/shellCommandService.ts`]);
+    expect(filesContaining(roots, "turnId: -1")).toEqual([`${CORE}/agent/shellCommand/shellCommandService.ts`]);
+    const gate = read(`${CORE}/agent/permissionGate/permissionGateService.ts`);
+    expect(gate).toContain("this._register(toolExecutor.registerPermitting((context) => this.permit(context)));");
+    expect(gate).toContain("if (rejection !== undefined || (decision.kind === 'approve' && decision.final === true)) {");
+  });
+
+  if (isStock211) test("the experimental switches are the audited set, and auto review can only deny what the hook allowed", () => {
+    const roots = [CORE, CORE_RUNTIME, CLI, KAP, SDK, KLIENT, ACP];
+    const names = new Set<string>();
+    for (const rel of filesContaining(roots, "KIMI_CODE_EXPERIMENTAL_")) {
+      for (const match of read(rel).matchAll(/KIMI_CODE_EXPERIMENTAL_[A-Z_]+/g)) names.add(match[0]);
+    }
+    // A name added here is a feature to read before the next row is certified.
+    expect([...names].sort()).toEqual([
+      "KIMI_CODE_EXPERIMENTAL_AUTO_REVIEW", "KIMI_CODE_EXPERIMENTAL_CONTEXT_INSPECTOR", "KIMI_CODE_EXPERIMENTAL_FLAG",
+      "KIMI_CODE_EXPERIMENTAL_NOTIFY_USER", "KIMI_CODE_EXPERIMENTAL_PROMPT_PREDICTION", "KIMI_CODE_EXPERIMENTAL_READ_MEDIA_MERGED",
+      "KIMI_CODE_EXPERIMENTAL_SESSION_MENTIONS", "KIMI_CODE_EXPERIMENTAL_SIDEBAR_MULTI_TAB", "KIMI_CODE_EXPERIMENTAL_TOWER",
+      "KIMI_CODE_EXPERIMENTAL_TUI_DOM",
+    ]);
+    // The plugin leaves auto review as the user set it: off by default, never switched on by the master flag.
+    const flag = read(`${CORE}/features/autoReview/flag.ts`);
+    expect(flag).toContain("export const AUTO_REVIEW_FLAG_ENV = 'KIMI_CODE_EXPERIMENTAL_AUTO_REVIEW';");
+    expect(flag.match(/: 'experimental',/g)).toHaveLength(3);
+    expect(flag).not.toMatch(/'(?:beta|ga)'/);
+    const gate = read(`${CORE}/features/autoReview/autoReviewGate.ts`);
+    orderedIndexes(gate, [
+      "!flags.enabled(AUTO_REVIEW_FLAG_ID) ||", "mode === 'manual' ||",
+      "(context.toolCall.name !== 'Bash' && !isMcpToolName(context.toolCall.name))", "return undefined;",
+      "if (review.decision === 'failed' && review.kind === 'unavailable') {",
+    ], "the reviewer sees only Bash and MCP calls, outside manual mode");
+    orderedIndexes(sliceBetween(gate, "export function resolveAutoReview(", "function denial("), [
+      "if (review.decision === 'allow') {", "kind: 'approve',",
+      "if (review.decision === 'deny' || mode === 'auto') {", "result: denial(context, review, baseAsk.reason)",
+    ], "allow keeps the approval; every other outcome denies in print's auto mode");
+    expect(read(`${CORE}/features/autoReview/sessionReviewService.ts`)).toContain("tools: [],");
+    orderedIndexes(read(`${CORE}/agent/permissionGate/permissionGateService.ts`), [
+      "private async permit(", "const evaluation = await this.policyService.evaluate(context);", ": await this.reviewer(context, evaluation);",
+    ], "the reviewer runs inside the permission stage, after PreToolUse");
+  });
+
   if (isStock29 && !INVALID_ARGUMENT_RETRY.has(upstreamVersion())) test("a malformed tool call fails on its own call ID at parse, before PreToolUse or execution", () => {
     const normalize = read(`${CORE_RUNTIME}/llm/tool-arguments.ts`);
     expect(normalize).toContain("if (isPlainObject(parsed)) return call;");
@@ -733,8 +1011,18 @@ suite("native-v2 tag scan (>= 2.8.0 floor): the no-plan construction holds at th
     ], "argument errors stop before every hook and execution");
     orderedIndexes(executor, ["private async prepare(", "this.validateArgs(tool);", "this.enter('resolve');"], "schema validation before resolve");
     const service = read(`${CORE}/agent/toolExecutor/toolExecutorService.ts`);
-    orderedIndexes(service, ["new ToolResultEvent({", "toolCallId: event.call.id,", "output: result?.output ?? this.finalContent(event),"], "result keeps the call ID");
-    expect(service).toContain("return content.map((part) => part.type === 'text' ? part.text : '').join('');");
+    if (isStock211) {
+      orderedIndexes(service, [
+        ": splitSettledToolContent(settled, settledToolNote(snapshot)).output;",
+        "new ToolResultEvent({", "toolCallId: event.call.id,", "output,",
+      ], "result keeps the call ID");
+      expect(read(`${CORE}/agent/toolExecutor/toolResult.ts`)).toContain(
+        "return parts.every((part) => part.type === 'text')\n    ? parts.map((part) => part.type === 'text' ? part.text : '').join('')",
+      );
+    } else {
+      orderedIndexes(service, ["new ToolResultEvent({", "toolCallId: event.call.id,", "output: result?.output ?? this.finalContent(event),"], "result keeps the call ID");
+      expect(service).toContain("return content.map((part) => part.type === 'text' ? part.text : '').join('');");
+    }
   });
 
   test("the tower and MCP journal records the resume scan names fold as it assumes", () => {
@@ -773,15 +1061,15 @@ suite("native-v2 tag scan (>= 2.8.0 floor): the no-plan construction holds at th
         if (type?.startsWith("mcp.") && /static override readonly durable = true/.test(body.split(/^\}/m)[0]!)) durableMcp.set(type, rel);
       }
     }
-    const mcpFiles = [`${CORE}/agent/mcp/mcpDiscoveryOps.ts`, `${CORE}/agent/mcp/mcpFailureOps.ts`];
+    const mcpFiles = [`${mcpDir}/mcpDiscoveryOps.ts`, `${mcpDir}/mcpFailureOps.ts`];
     expect([...durableMcp.keys()].sort()).toEqual([...PLAN_PAIR_BOOKKEEPING].sort());
     expect([...new Set(durableMcp.values())].sort()).toEqual(mcpFiles);
     const allMcpTypes = filesContaining(roots, /static override readonly type = 'mcp\./).flatMap((rel) =>
       [...read(rel).matchAll(/static override readonly type = '(mcp\.[^']+)'/g)].map((match) => match[1]!)).sort();
     expect(allMcpTypes).toEqual(["mcp.server.status", "mcp.server_failed", "mcp.server_failure_resolved", "mcp.tools_discovered"]);
     expect(filesContaining(roots, /\.on\(Mcp(?:ToolsDiscovered|ServerFailed|ServerFailureResolved)\b/)).toEqual(mcpFiles);
-    expect(read(`${CORE}/agent/mcp/mcpDiscoveryOps.ts`)).toContain("export const mcpDiscoveryKey = defineState('mcp.discovery', ");
-    expect(read(`${CORE}/agent/mcp/mcpFailureOps.ts`)).toContain("export const mcpFailureKey = defineState('mcp.failures', ");
+    expect(read(`${mcpDir}/mcpDiscoveryOps.ts`)).toContain("export const mcpDiscoveryKey = defineState('mcp.discovery', ");
+    expect(read(`${mcpDir}/mcpFailureOps.ts`)).toContain("export const mcpFailureKey = defineState('mcp.failures', ");
   });
 
   test("a turn reaches tools only through the loop's batch executor, and blocked or aborted batches run nothing", () => {
@@ -809,7 +1097,31 @@ suite("native-v2 tag scan (>= 2.8.0 floor): the no-plan construction holds at th
     expect(readMethod.split("readFile(").length - 1).toBe(1);
   });
 
-  test("goal continuation points the model at WaitFor, which only waits", () => {
+  if (isStock211) test("goal continuation points the model at TaskOutput, which only reads and waits", () => {
+    const tools = taskToolsDir(upstreamVersion());
+    expect(read(`${CORE}/features/goal/injection/goalInjection.ts`))
+      .toContain("call TaskOutput with a positive timeout to wait for them inside this turn instead of ending the turn");
+    expect(read(`${tools}/task-output/task-output.ts`)).toContain("export const TASK_OUTPUT_MAX_TIMEOUT_S = 25 * 60;");
+    const unique = (source: string, pattern: RegExp): string[] => [...new Set([...source.matchAll(pattern)].map((match) => match[1]!))].sort();
+    const tool = read(`${tools}/task-output/taskOutputTool.ts`);
+    expect(unique(tool, /@(I[A-Za-z]+) /g)).toEqual([
+      "IAgentGoalService", "IAgentScopeContext", "IAgentTaskService", "IAgentToolExecutorService", "ITelemetryService",
+    ]);
+    expect(unique(tool, /this\.([a-zA-Z]+\.[a-zA-Z0-9]+)\(/g)).toEqual([
+      "goals.getGoal", "tasks.getTask", "tasks.outputSizeBytes", "tasks.readIncrementalOutput", "telemetry.track2",
+    ]);
+    // The executor is only handed to the shared wait helpers, which look tasks up and wait on them.
+    expect(unique(tool, /(\w+)\(this\.toolExecutor[,)]/g)).toEqual(["executeTaskWait", "listRunningTasks", "runningTaskHandlers"]);
+    expect(tool.split("this.toolExecutor").length - 1).toBe([...tool.matchAll(/\w+\(this\.toolExecutor[,)]/g)].length);
+    const support = read(`${tools}/taskWaitSupport.ts`);
+    expect(unique(support, /\bhandler\??\.(\w+)\b/g)).toEqual(["snapshot", "taskId", "wait"]);
+    expect(unique(support, /\btoolExecutor\.(\w+)\(/g)).toEqual(["handler", "handlers"]);
+    expect(unique(support, /(?<![.\w])tasks\.(\w+)\(/g)).toEqual(["list"]);
+    // WaitFor is retired: registered deprecated, still only a wait.
+    expect(read(`${CORE}/features/task/taskFeature.ts`)).toContain("this.contributeTool(IWaitForTool, WaitForTool, { name: 'WaitFor', domain: 'agentTask', deprecated: true });");
+  });
+
+  if (!isStock211) test("goal continuation points the model at WaitFor, which only waits", () => {
     expect(read(`${CORE}/features/goal/injection/goalInjection.ts`))
       .toContain("call WaitFor to wait for them inside this turn instead of ending the turn");
     expect(read(`${CORE}/agent/tools/task/task-wait/task-wait.ts`)).toContain("export const WAIT_FOR_MAX_TIMEOUT_S = 90;");
@@ -820,7 +1132,7 @@ suite("native-v2 tag scan (>= 2.8.0 floor): the no-plan construction holds at th
       .toEqual(["handler", "handlers"]);
   });
 
-  test("every skipPermitting producer is a reviewed site", () => {
+  if (!isStock211) test("every skipPermitting producer is a reviewed site", () => {
     const roots = [CORE, CORE_RUNTIME, CLI, KAP, SDK, KLIENT, ACP];
     const counts = Object.fromEntries(
       filesContaining(roots, "skipPermitting").map((rel) => [rel, read(rel).split("skipPermitting: true").length - 1]),
@@ -1041,7 +1353,7 @@ boundedSwarmSuite("exact bounded-swarm source premises (>= 2.8.0)", () => {
     expect(batch).toContain("state.retryAgentId = agentId;");
     expect(batch).toContain("this.pending.unshift(state);");
     expect(batch).toContain("this.launcher.retry(attempt.state.retryAgentId, runOptions)");
-    const runner = read(`${CORE}/session/subagent/runAgentTurn.ts`);
+    const runner = read(`${subagentDir}/runAgentTurn.ts`);
     const loop = read(`${CORE}/agent/loop/loopService.ts`);
     const settled = section(loop, "async settled(): Promise<TurnResult | undefined> {", "continueTurn(");
     if (isStock210) {
@@ -1052,6 +1364,13 @@ boundedSwarmSuite("exact bounded-swarm source premises (>= 2.8.0)", () => {
         "options.retry().then((result)", "retryFinished = true;", "void evaluate();",
       ], "retry completion waits for idle and rechecks tasks");
       expect(runner).toContain("return loop.snapshot().hasPendingRequests || tasks.list(true).length > 0;");
+      if (isStock211) {
+        orderedIndexes(section(runner, "const evaluate = async (): Promise<void> => {", "options.retry().then((result)"), [
+          "if (rejectUnlaunchedPrompt()) return;", "if (!retryFinished || hasPendingWork(loop, tasks)) return;",
+          "const last = await loop.settled();", "if (hasPendingWork(loop, tasks)) return;",
+          "if (rejectUnlaunchedPrompt()) return;", "resolve(completion);",
+        ], "a member run completes only with no pending request and no live task");
+      }
       orderedIndexes(loop, [
         "async retry():", "this.loop.continue({ force: true });", "await this.settled();", "return result === previous ? undefined : result;",
       ], "loop retry");
@@ -1071,19 +1390,34 @@ boundedSwarmSuite("exact bounded-swarm source premises (>= 2.8.0)", () => {
 
   test("active swarm rejects parallel model batches and holds the tool lease until return", () => {
     const mode = read(`${CORE}/features/swarm/agent/swarmService.ts`);
-    const guard = section(mode, "loop.registerToolBatchStarting(", "enter(trigger:");
+    const guard = section(mode, isStock211 ? "loop.addLoopHook({" : "loop.registerToolBatchStarting(", "enter(trigger:");
+    if (isStock211) orderedIndexes(guard, ["id: 'swarm',", "point: 'tool.batch-starting',", "hook: (event) => {"], "swarm batch loop hook");
     expect(guard).toContain("if (!this.isActive) return undefined;");
     expect(guard).toContain("(toolCall) => toolCall.name === 'AgentSwarm'");
     expect(guard).toContain("agentSwarmCount === 1 && event.toolCalls.length === 1");
     expect(guard).toContain("reason: 'agent_swarm_batch'");
     expect(read(`${CORE}/features/swarm/tools/agent-swarm/agentSwarmTool.ts`)).toContain("accesses: ToolAccesses.all(),");
     const executor = read(`${CORE}/agent/toolExecutor/toolExecutorService.ts`);
-    if (isStock210) {
+    if (isStock211) {
+      // The lease is released when the call's task seals, which the executor does once execute has returned.
+      orderedIndexes(executor, [
+        "ticket.concurrencySafe = isConcurrencySafe(execution);", "this.drainBatch(ticket.batch);",
+        "const release = await ticket.leased;", "this.tickets.delete(context.taskId);", "context.defer(release);",
+      ], "ordered tool lease");
+      const core = read(`${CORE_RUNTIME}/tool/tool-executor.ts`);
+      expect(core).toContain("defer: (release) => this.task.defer(release),");
+      orderedIndexes(core, ["returned = await tool.execute(toolContext);", "} finally {\n        this.settleExecution();"], "the task seals after execute");
+      orderedIndexes(section(core, "  seal(): void {", "  settleExecution(): void {"), ["this.task.seal();"], "sealing the execution seals its task");
+      const control = read(`${CORE_RUNTIME}/task/control.ts`);
+      orderedIndexes(section(control, "  seal(): boolean {", "  private armGrace(): void {"), ["this.settledFlag = true;", "this.releaseResources();"], "a sealed task releases what was deferred");
+    } else if (isStock210) {
       orderedIndexes(executor, [
         "ticket.concurrencySafe = isConcurrencySafe(context.prepared.execution);", "this.drainBatch(ticket.batch);",
         "const release = await ticket.leased;", "this.leases.set(context.taskId, release);",
         "context.prepared.onExecuted = () => {", "this.leases.get(context.taskId)?.();",
       ], "ordered tool lease");
+    }
+    if (isStock210) {
       orderedIndexes(executor, [
         "const ticket = batch.tickets[0]!", "if (!ticket.done && !ticket.ready) return;",
         "batch.tickets.shift();", "batch.scheduler.lease(ticket.concurrencySafe, ticket.signal)", "ticket.leased.resolve(release)",
@@ -1096,7 +1430,7 @@ boundedSwarmSuite("exact bounded-swarm source premises (>= 2.8.0)", () => {
     } else {
       expect(executor).toContain("const release = await batch.scheduler.lease(");
     }
-    expect(executor).toContain("context.prepared.onExecuted = () => {");
+    if (!isStock211) expect(executor).toContain("context.prepared.onExecuted = () => {");
     const scheduler = read(`${CORE}/agent/toolExecutor/toolScheduler.ts`);
     expect(scheduler).toContain("return { result: new Promise<void>((resolve) => { release = resolve; }) };");
     expect(scheduler).toContain(isStock210
@@ -1114,7 +1448,13 @@ boundedSwarmSuite("exact bounded-swarm source premises (>= 2.8.0)", () => {
     const mode = read(`${CORE}/features/swarm/agent/swarmService.ts`);
     expect(mode).toMatch(/if \(trigger === 'tool'\) \{\s*throw new Error2\(ErrorCodes\.VALIDATION_FAILED, 'Only the user can turn on swarm mode\.'/);
     const tool = read(`${CORE}/features/swarm/tools/agent-swarm/agentSwarmTool.ts`);
-    expect(tool.match(/if \(!this\.swarmMode\.isActive\) return SWARM_MODE_OFF_RESULT;/g)).toHaveLength(2);
+    if (isStock211) {
+      expect(tool.match(/if \(!this\.swarmMode\.isActive\)/g)).toHaveLength(2);
+      expect(tool).toContain("return syntheticToolFailure(SWARM_MODE_OFF_MESSAGE, { approvalRule: this.name });");
+      expect(tool).toContain("if (!this.swarmMode.isActive) return failedToolReturn(SWARM_MODE_OFF_MESSAGE);");
+    } else {
+      expect(tool.match(/if \(!this\.swarmMode\.isActive\) return SWARM_MODE_OFF_RESULT;/g)).toHaveLength(2);
+    }
     const profiles = read(`${CORE}/session/agentLifecycle/profile/profiles.ts`);
     expect(section(profiles, "const CODER_TOOLS = [", "const EXPLORE_TOOLS = [")).not.toContain("'AgentSwarm'");
     expect(filesContaining([CORE, CLI, KAP, SDK], "new SwarmModeEnter(")).toEqual([
@@ -1142,8 +1482,8 @@ boundedSwarmSuite("exact bounded-swarm source premises (>= 2.8.0)", () => {
     expect(read(`${CORE}/features/swarm/tools/agent-swarm/agent-swarm.ts`)).not.toMatch(/\bfork\b/i);
     expect(read(`${CORE}/features/swarm/tools/agent-swarm/agentSwarmTool.ts`)).not.toMatch(/\bfork\b/i);
     expect(existsSync(abs(`${CORE}/session/subagent/flag.ts`))).toBe(false);
-    expect(read(`${CORE}/session/subagent/spawn.ts`)).not.toMatch(/fork/i);
-    const subagents = read(`${CORE}/session/subagent/subagentService.ts`);
+    expect(read(`${subagentDir}/spawn.ts`)).not.toMatch(/fork/i);
+    const subagents = read(`${subagentDir}/subagentService.ts`);
     expect(subagents.split("this.agentLifecycle.create(").length - 1).toBe(1);
     expect(subagents).not.toMatch(/fork/i);
     expect(filesContaining([CORE, CLI, KAP, SDK], "agentLifecycle.fork(")).toEqual([
@@ -1165,7 +1505,7 @@ boundedSwarmSuite("exact bounded-swarm source premises (>= 2.8.0)", () => {
     const batch = read(`${CORE}/features/swarm/session/agentRunBatch.ts`);
     expect(batch).toContain("task.timeout === undefined || task.timeout <= 0");
     expect(batch).toContain("attempt.controller.abort(new Error('Subagent timed out.'))");
-    const defaults = read(`${CORE}/agent/task/printDefaults.ts`);
+    const defaults = read(`${taskDir}/printDefaults.ts`);
     expect(defaults).toContain("if (!isUnset(inspected, key)) return;");
     expect(defaults).toContain("PRINT_SWARM_TIMEOUT_MS_DEFAULT = 0");
   });
@@ -1175,7 +1515,7 @@ boundedSwarmSuite("exact bounded-swarm source premises (>= 2.8.0)", () => {
     expect(batch).toContain("this.controller.abort(this.batchSignal?.reason);");
     const abort = read(`${CORE}/_base/utils/abort.ts`);
     expect(section(abort, "export function abortable<T>(", "export function linkAbortSignal(")).toContain("reject(abortReason(signal));");
-    const runner = read(`${CORE}/session/subagent/runAgentTurn.ts`);
+    const runner = read(`${subagentDir}/runAgentTurn.ts`);
     if (isStock210) {
       const completion = section(runner, "function watchRunCompletion(", "async function rejectedRun(");
       orderedIndexes(completion, [
@@ -1193,10 +1533,22 @@ boundedSwarmSuite("exact bounded-swarm source premises (>= 2.8.0)", () => {
     const stop = section(runner, "async function stopChildTasks(", "function classifyTurnResult(");
     expect(stop).toContain("loop.suppressTaskNotifications(active.map((task) => task.taskId));");
     expect(stop).toContain("await Promise.all(active.map((task) => tasks.stop(task.taskId, message)));");
-    const mirror = read(`${CORE}/session/subagent/mirrorAgentRun.ts`);
-    expect(mirror.indexOf("await subagents?.hooks.onWillStartAgentTask.run(")).toBeLessThan(mirror.indexOf("const result = await run.completion;"));
+    const mirror = read(`${subagentDir}/mirrorAgentRun.ts`);
     const hooks = read(`${CORE}/features/externalHooks/session/sessionExternalHooksService.ts`);
-    expect(hooks).toContain("subagents.hooks.onWillStartAgentTask.register('externalHooks'");
+    if (isStock211) {
+      orderedIndexes(mirror, ["await subagents?.runWillStartAgentTask({", "const result = await run.completion;"], "start hook before the child's run");
+      expect(hooks).toContain("subagents.onWillStartAgentTask((ctx) => this.runSubagentStart(ctx)),");
+      // The hook's own decision is discarded: the listener rejects only when the run's signal has aborted.
+      expect(read(`${subagentDir}/subagentService.ts`)).toContain(
+        "await Promise.all([...this.startTaskListeners].map(async (listener) => listener(context)));",
+      );
+      orderedIndexes(section(hooks, "  private async runSubagentStart(", "  private notifySubagentStop("), [
+        "ctx.signal.throwIfAborted();", "await this.runner.trigger('SubagentStart', {", "ctx.signal.throwIfAborted();",
+      ], "subagent start listener");
+    } else {
+      expect(mirror.indexOf("await subagents?.hooks.onWillStartAgentTask.run(")).toBeLessThan(mirror.indexOf("const result = await run.completion;"));
+      expect(hooks).toContain("subagents.hooks.onWillStartAgentTask.register('externalHooks'");
+    }
     expect(hooks).toContain("ctx.signal.throwIfAborted();");
     const external = read(`${CORE}/features/externalHooks/app/externalHooksRunnerService.ts`);
     expect(external).toContain("return this.triggerInner(event, args).catch((error: unknown): HookResult[] => {");
@@ -1217,7 +1569,7 @@ boundedSwarmSuite("exact bounded-swarm source premises (>= 2.8.0)", () => {
     expect(completion).toContain("const shouldQueue = this.shouldQueueTaskNotification?.(slot.handler.taskId) ?? true;");
     expect(completion).toContain("this.mailbox.queue([message]);");
     expect(completion).toContain(`if (drained && !this.resetting${isStock210 ? " && !this.quiescingForClose" : ""}) this.held = false;`);
-    if (isStock2101) {
+    if (hasComposedServices) {
       expect(loop).toContain("this.outbox.push(...messages.map((message) => ({ message, steer: false })));");
       expect(loop).toContain("return this.normal.length > 0 || this.outbox.length > 0;");
       expect(loop).toContain("return this.promptTurn(id, 'notify', head!.message");
@@ -1253,9 +1605,10 @@ boundedSwarmSuite("exact bounded-swarm source premises (>= 2.8.0)", () => {
       "shouldQueueTaskNotification: (taskId) => !this.suppressedTaskNotifications.has(taskId),",
     );
     expect(filesContaining([CORE, CORE_RUNTIME, CLI, KAP, SDK], ".suppressTaskNotifications(")).toEqual([
-      `${CORE}/session/subagent/runAgentTurn.ts`,
+      ...(isStock211 ? [`${CLI}/cli/v2/run-v2-print.ts`] : []),
+      `${subagentDir}/runAgentTurn.ts`,
     ]);
-    expect(read(`${CORE}/agent/task/taskOutput.ts`)).toContain("source: 'async-tool'");
+    expect(read(`${taskDir}/taskOutput.ts`)).toContain("source: 'async-tool'");
   });
 
   test("a blocking Stop hook can reschedule a child outside its wave", () => {
@@ -1268,7 +1621,7 @@ boundedSwarmSuite("exact bounded-swarm source premises (>= 2.8.0)", () => {
     expect(matcher).toContain("return new RegExp(pattern).test(value);");
   });
 
-  test("native TaskStop disablement prevents explicit and timeout-triggered Bash detachment", () => {
+  if (!isStock211) test("native TaskStop disablement prevents explicit and timeout-triggered Bash detachment", () => {
     const bash = read(`${CORE}/agent/tools/os/bash/bashTool.ts`);
     const allowed = section(bash, "private allowBackground():", "private autoBackgroundOnTimeout():");
     expect(allowed).toContain("this.toolPolicy.isToolActive('TaskList') &&");
@@ -1281,8 +1634,49 @@ boundedSwarmSuite("exact bounded-swarm source premises (>= 2.8.0)", () => {
     expect(validate).toContain("if (args.run_in_background !== true) return undefined;");
     expect(validate).toContain("if (!this.allowBackground())");
     expect(read(`${CORE}/agent/tools/os/bash/bash.ts`)).toContain("export const MAX_TIMEOUT_S = 5 * 60;");
-    const config = read(`${CORE}/agent/task/configSection.ts`);
+    const config = read(`${taskDir}/configSection.ts`);
     expect(section(config, "export const taskEnvBindings:", "export const stripTaskEnv")).not.toContain("bashAutoBackgroundOnTimeout");
+  });
+
+  if (isStock211) test("a timed-out Bash is promoted whatever the tool policy says, and the member's slot waits for it", () => {
+    const bash = read(`${CORE}/agent/tools/os/bash/bashTool.ts`);
+    // No tool-policy read is left in the tool: disabling TaskStop no longer stops promotion.
+    expect(bash).not.toMatch(/allowBackground|IAgentToolPolicyService|toolPolicy/);
+    expect(section(bash, "private autoBackgroundOnTimeout(): boolean {", "private detachTimeoutMs(): number {"))
+      .toContain("bashAutoBackgroundOnTimeout ?? true");
+    orderedIndexes(bash, [
+      "if (this.autoBackgroundOnTimeout() && !detached) {", "ctx.detach(started.output,", "armTimeout(this.detachTimeoutMs());",
+      "timedOut = true;\n        stopReason = 'Timed out';\n        void proc.kill('SIGTERM')",
+    ], "promotion precedes the kill branch");
+    const validate = section(bash, "private validateRunRequest(", "private backgroundStartedResult(");
+    expect(validate).toContain("if (args.run_in_background !== true) return undefined;");
+    expect(validate).toContain("return failedToolReturn('description is required when run_in_background is true.');");
+    const config = read(`${taskDir}/configSection.ts`);
+    const bindings = section(config, "export const taskEnvBindings:", "export const stripTaskEnv");
+    expect(bindings).not.toContain("bashAutoBackgroundOnTimeout");
+    expect(bindings).toContain("bashTaskTimeoutS: { env: BASH_TASK_TIMEOUT_S_ENV, parse: parseNonNegativeInt },");
+    expect(read(`${taskDir}/printDefaults.ts`)).toContain("PRINT_BASH_TASK_TIMEOUT_S_DEFAULT = 0");
+
+    // The promoted command is a live task of the member, so its run, and with it its swarm slot, stays open.
+    const runner = read(`${subagentDir}/runAgentTurn.ts`);
+    expect(runner).toContain("return loop.snapshot().hasPendingRequests || tasks.list(true).length > 0;");
+    orderedIndexes(section(runner, "const evaluate = async (): Promise<void> => {", "options.retry().then((result)"), [
+      "if (!retryFinished || hasPendingWork(loop, tasks)) return;", "const last = await loop.settled();",
+      "if (hasPendingWork(loop, tasks)) return;", "resolve(completion);",
+    ], "member run completion");
+    const batch = read(`${CORE}/features/swarm/session/agentRunBatch.ts`);
+    orderedIndexes(batch, [
+      "this.active.add(attempt);", "const completion = await handle.completion;",
+      "if (!this.releaseAttempt(attempt)) return;", "if (!this.active.delete(attempt)) return false;",
+    ], "a slot is held until the member's run completes");
+    expect(batch).toContain("return this.maxConcurrency !== undefined && this.active.size >= this.maxConcurrency;");
+    const loop = read(`${CORE_RUNTIME}/loop/loop-actor.ts`);
+    expect(loop).toContain("isIdle: (state) => state.status === 'idle' && !this.hasPendingCompletions && !this.canSchedule(state),");
+    orderedIndexes(section(loop, "  private hasPendingWork(state: LoopActorState): boolean {", "  private canSchedule(state: LoopActorState): boolean {"), [
+      "if (state.status !== 'idle' || state.pendingContinue !== undefined) return true;",
+      "if (this.durable.unfinished !== undefined || this.hasPendingCompletions || this.completionHandoff) return true;",
+      "if (this.mailbox.hasTrigger) return true;",
+    ], "a queued completion notice is pending work");
   });
 
   test("cold-loaded session policy is shared by every agent and overrides profile tool allowance", () => {
@@ -1292,7 +1686,7 @@ boundedSwarmSuite("exact bounded-swarm source premises (>= 2.8.0)", () => {
     expect(policy).toContain("this.ready = this.load();");
     expect(policy).toContain("const stored = await this.store.get<SessionToolPolicyState>(this.scope, STATE_KEY);");
     expect(policy).toContain("this.state = { disabledTools: [...new Set(stored.disabledTools)] };");
-    if (isStock2101) {
+    if (hasComposedServices) {
       const composition = read(`${CORE}/app/composition/defaultComposition.ts`);
       expect(read(`${CORE}/app/composition/bootstrap.ts`)).toContain("servicesByScope: createDefaultScopedServices(options)");
       expect(composition).toContain("return collectModules(defaultComposition(options).modules);");
@@ -1332,15 +1726,26 @@ boundedSwarmSuite("exact bounded-swarm source premises (>= 2.8.0)", () => {
     const coreWrite = section(backend, "async write(", "async writeStream(");
     expect(coreWrite).toContain("const filePath = this.pathFor(scope, key);");
     expect(coreWrite).toContain("await atomicWrite(filePath, data, undefined, this.fileMode, options.signal);");
-    const bootstrap = read(isStock2101 ? `${CORE}/app/composition/modules/storage.ts` : `${CORE}/app/bootstrap/bootstrap.ts`);
+    const bootstrap = read(hasComposedServices ? `${CORE}/app/composition/modules/storage.ts` : `${CORE}/app/bootstrap/bootstrap.ts`);
     expect(bootstrap).toContain("import { FileStorageService } from '#/persistence/backends/node-fs/fileStorageService';");
     expect(bootstrap).toContain("new SyncDescriptor(FileStorageService, [options.homeDir, 0o700, 0o600])");
   });
 
   test("retry code preserves per-attempt settlement and cancellation", () => {
     const policy = read(`${CORE_RUNTIME}/llm/policy/policy.ts`);
-    const settled = policy.indexOf("const result = await runAttempt(resolvedRequest, { signal, onEvent });");
-    const retryIndex = policy.indexOf("if (shouldRetry(policy.retry, attempt, result.error, listOf(policy.retryables)))");
+    const settled = policy.indexOf(isStock211
+      ? "const settled = await runAttempt(resolvedRequest, { signal, onEvent });"
+      : "const result = await runAttempt(resolvedRequest, { signal, onEvent });");
+    const retryIndex = policy.indexOf(isStock211
+      ? "if (rejection === undefined && shouldRetry(policy.retry, attempt, result.error, listOf(policy.retryables)))"
+      : "if (shouldRetry(policy.retry, attempt, result.error, listOf(policy.retryables)))");
+    if (isStock211) {
+      // A response validator can fail a finished response; only compaction's own request supplies one.
+      expect(policy).toContain("const rejection = rejectionOf(resolvedRequest, settled, policy.validate);");
+      expect(filesContaining([CORE, CORE_RUNTIME, CLI, KAP, SDK, KLIENT, ACP], "LlmResponseValidator")).toEqual([
+        `${CORE}/features/compaction/fullCompactionService.ts`, `${CORE_RUNTIME}/llm/policy/policy.ts`,
+      ]);
+    }
     const delayed = policy.indexOf("if (!(await delay(delayMs, signal)))");
     expect(settled).toBeGreaterThan(-1);
     expect(retryIndex).toBeGreaterThan(settled);
@@ -1369,7 +1774,10 @@ boundedSwarmSuite("exact bounded-swarm source premises (>= 2.8.0)", () => {
     );
     const batch = read(`${CORE}/features/swarm/session/agentRunBatch.ts`);
     expect(batch).toContain("this.maxConcurrency !== undefined && this.active.size >= this.maxConcurrency");
-    expect(batch).toContain("this.rateLimitCapacity += 1;");
+    expect(batch).toContain(isStock211
+      ? "this.rateLimitCapacity = this.clampRateLimitCapacity(this.rateLimitCapacity + 1);"
+      : "this.rateLimitCapacity += 1;");
+    if (isStock211) expect(batch).toContain("return this.maxConcurrency === undefined ? capacity : Math.min(this.maxConcurrency, capacity);");
   });
 
   test("structured errors retain swarm rate-limit classification", () => {
@@ -1377,8 +1785,9 @@ boundedSwarmSuite("exact bounded-swarm source premises (>= 2.8.0)", () => {
     expect(errors).toContain("if (error instanceof APIProviderQuotaExhaustedError) return false;");
     expect(errors).toContain("if (error instanceof APIProviderRateLimitError) return true;");
     expect(errors).toContain("if (statusCode !== undefined) return statusCode === 429;");
-    const turn = read(`${CORE}/session/subagent/runAgentTurn.ts`);
-    const direct = turn.indexOf("if (isProviderRateLimitError(error)) throw error;");
+    const turn = read(`${subagentDir}/runAgentTurn.ts`);
+    const direct = turn.indexOf(isStock211 ? "if (isProviderRateLimitError(error)) throw toRunError(error);" : "if (isProviderRateLimitError(error)) throw error;");
+    if (isStock211) expect(section(turn, "function toRunError(error: unknown): Error {", "function providerRateLimitErrorFromPayload(")).toContain("if (error instanceof Error) return error;");
     const converted = turn.indexOf("if (payload.code === ErrorCodes.PROVIDER_RATE_LIMIT)");
     expect(direct).toBeGreaterThan(-1);
     expect(converted).toBeGreaterThan(direct);
@@ -1399,8 +1808,8 @@ boundedSwarmSuite("exact bounded-swarm source premises (>= 2.8.0)", () => {
   });
 
   test("other builtin model detachment callers remain the separately denied delegation and question tools", () => {
-    expect(filesContaining([`${CORE}/agent/tools`, `${CORE}/features`], /\bdetach\?\.\(/)).toEqual([
-      `${CORE}/agent/tools/agent/agentTool.ts`,
+    expect(filesContaining([`${CORE}/agent/tools`, `${CORE}/features`], isStock211 ? /\bctx\.detach\(/ : /\bdetach\?\.\(/)).toEqual([
+      agentToolPath,
       `${CORE}/${isStock210 ? "features/interaction" : "agent"}/tools/ask-user-question/askUserQuestionTool.ts`,
       `${CORE}/agent/tools/os/bash/bashTool.ts`,
       `${CORE}/features/tower/${isStock210 ? "sandbox/ops/spawn" : "tools/spawn/spawnTool"}.ts`,
@@ -1466,7 +1875,8 @@ function sliceBetween(source: string, start: string, end: string): string {
 
 // SHA-256 of each audited `taskWaitTool.ts` for certified rows (>= 2.8.0 floor).
 const WAIT_FOR_TOOL_SOURCES: Readonly<Record<string, readonly string[]>> = {
-  "135a515a2ca081083cf070478d401e16f8e92c6a6c66d6564a7ca95d1a3634f8": ["2.10.1"],
+  "c7e1fb050b9a399a4e621b830538e668c818e727ae4293a0856b107e446aca1e": ["2.11.0"],
+  "135a515a2ca081083cf070478d401e16f8e92c6a6c66d6564a7ca95d1a3634f8": ["2.10.1", "2.10.2"],
   "fe8f52c55eb080e9e9b4cef218c527c4199da58d099148b9daba1832db0e3cca": ["2.9.0", "2.9.1", "2.10.0"],
   "2b6c62a2fc611c6bf27f998d76d3de98f072dde83e91e1fb4ea09fd9aa42dc35": ["2.8.0", "2.8.1"],
 };
@@ -1527,9 +1937,27 @@ releaseRowSuite("per-release premises of the scope, flag and print relaxations (
     });
 
     test(`${v}: WaitFor's whole service surface is waiting on, and reading, tasks that already exist`, () => {
-      const tool = gitShow(v, `${CORE}/agent/tools/task/task-wait/taskWaitTool.ts`);
+      const tool = gitShow(v, `${taskToolsDir(v)}/task-wait/taskWaitTool.ts`);
       expect(WAIT_FOR_TOOL_SOURCES[createHash("sha256").update(tool).digest("hex")] ?? [], `${v}: unread WaitFor source`).toContain(v);
-      const unique = (pattern: RegExp): string[] => [...new Set([...tool.matchAll(pattern)].map((match) => match[1]!))].sort();
+      const unique = (pattern: RegExp, source = tool): string[] => [...new Set([...source.matchAll(pattern)].map((match) => match[1]!))].sort();
+      const schema = gitShow(v, `${taskToolsDir(v)}/task-wait/task-wait.ts`);
+      expect(schema, `${v}: timeout cap applies`).toContain(".max(WAIT_FOR_MAX_TIMEOUT_S)");
+      expect(schema, `${v}: cap`).toContain("export const WAIT_FOR_MAX_TIMEOUT_S = 90;");
+      if (stock211Layout(v)) {
+        // The waiting itself moved into helpers shared with TaskOutput.
+        expect(unique(/@(I[A-Za-z]+) /g), `${v}: injected services`).toEqual([
+          "IAgentGoalService", "IAgentScopeContext", "IAgentTaskHistoryService", "IAgentToolExecutorService", "ITelemetryService",
+        ]);
+        expect(unique(/this\.([a-zA-Z]+\.[a-zA-Z0-9]+)\(/g), `${v}: service calls`).toEqual([
+          "goals.getGoal", "history.getTask", "telemetry.track2", "toolExecutor.handler",
+        ]);
+        expect(unique(/\bhandler\??\.(\w+)\b/g), `${v}: task handler members`).toEqual(["snapshot"]);
+        const support = gitShow(v, `${taskToolsDir(v)}/taskWaitSupport.ts`);
+        expect(unique(/\bhandler\??\.(\w+)\b/g, support), `${v}: helper task handler members`).toEqual(["snapshot", "taskId", "wait"]);
+        expect(unique(/\btoolExecutor\.(\w+)\(/g, support), `${v}: helper executor calls`).toEqual(["handler", "handlers"]);
+        expect(unique(/(?<![.\w])tasks\.(\w+)\(/g, support), `${v}: helper task calls`).toEqual(["list"]);
+        return;
+      }
       expect(unique(/@(I[A-Za-z]+) /g), `${v}: injected services`).toEqual([
         "IAgentGoalService",
         "IAgentScopeContext",
@@ -1552,9 +1980,6 @@ releaseRowSuite("per-release premises of the scope, flag and print relaxations (
       expect(tool, `${v}: what the progress helper is given`).toContain(
         "startWaitProgress(args, { list: () => this.listTasks() }, ctx.onUpdate, startedAt)",
       );
-      const schema = gitShow(v, `${CORE}/agent/tools/task/task-wait/task-wait.ts`);
-      expect(schema, `${v}: timeout cap applies`).toContain(".max(WAIT_FOR_MAX_TIMEOUT_S)");
-      expect(schema, `${v}: cap`).toContain("export const WAIT_FOR_MAX_TIMEOUT_S = 90;");
     });
 
     test(`${v}: repeat breaker stops without the pre-2.6 handoff phase`, () => {
@@ -1569,7 +1994,7 @@ releaseRowSuite("per-release premises of the scope, flag and print relaxations (
 
     test(`${v}: the scoped read and web tools are default-approved, so the hook is their only gate`, () => {
       const policy = gitShow(v, `${CORE}/agent/permissionPolicy/policies/default-tool-approve.ts`);
-      const list = /const DEFAULT_APPROVE_TOOLS = new Set\(\[([^\]]*)\]\);/.exec(policy)?.[1];
+      const list = /const DEFAULT_APPROVE_TOOLS(?:: ReadonlySet<string>)? = new Set\(\[([^\]]*)\]\);/.exec(policy)?.[1];
       expect(list, `${v}: DEFAULT_APPROVE_TOOLS not found`).toBeDefined();
       const tools = list!.split(",").map((item) => item.trim().replace(/^'|'$/g, "")).filter(Boolean);
       for (const tool of ["Read", "Grep", "Glob", "ReadMediaFile", "WebSearch", "FetchURL"]) {

@@ -470,6 +470,8 @@ describe("write-swarm lifecycle", () => {
     const job = { job_id: "probe", cwd: "/repo", stream_log_path: "/unused" };
     const deps = {
       RuntimeError,
+      buildKimiSessionTitle: () => "unused",
+      restoreSessionPreview: async () => {},
       classifyManagedCommandFailure,
       resolvePluginPaths: () => ({ artifactsDir: "/unused" }),
       ensurePluginPaths: async () => {},

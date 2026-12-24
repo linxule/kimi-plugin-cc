@@ -18,7 +18,7 @@ test("only parallel swarm refuses Stop hooks that can restart a finished worker"
     const stop = '[[hooks]]\nevent = "Stop"\ncommand = "observer"\n';
     const conflict = { code: "KIMI_HOOK_POLICY_CONFLICT", details: { retryable_after_setup: false } };
     await writeFile(config, stop);
-    for (const version of ["2.8.0", "2.9.1", "2.10.0", "2.10.1"]) {
+    for (const version of ["2.8.0", "2.9.1", "2.10.0", "2.10.1", "2.10.2", "2.11.0"]) {
       for (const operation of ["swarm", "swarm-write"]) {
         await expect(preflight(version, operation, 2)).rejects.toMatchObject(conflict);
         await preflight(version, operation, 1);

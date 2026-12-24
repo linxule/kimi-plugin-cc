@@ -138,12 +138,15 @@ export async function syncKimiSessionTitle(options) {
     const generatedTitle = state.titleKind === "generated";
     const next = { ...state };
     const preview = options.promptText === undefined ? undefined : promptMetadataText(options.promptText);
+    const replaceable = (existing) => options.ownPrompts === undefined ? true
+        : typeof existing !== "string" || !existing.trim() ? options.ownOnly !== true
+            : isOwnPrompt(existing, options.ownPrompts);
     const blankPreview = typeof state.lastPrompt !== "string" || !state.lastPrompt.trim();
-    if (nativeV2 && preview && (blankPreview || !options.ownPrompts || isOwnPrompt(state.lastPrompt, options.ownPrompts))) {
+    if (nativeV2 && preview && replaceable(state.lastPrompt)) {
         next.lastPrompt = preview;
     }
     const replacedPreview = !blankPreview && next.lastPrompt !== state.lastPrompt;
-    if (!options.preserveTitle && !customTitle && !generatedTitle) {
+    if (!options.preserveTitle && !customTitle && !generatedTitle && replaceable(state.title)) {
         next.title = promptMetadataText(options.title)?.slice(0, KIMI_SESSION_TITLE_MAX_LENGTH) ?? "Kimi Session";
         // Native UI generation must remain eligible; a deterministic fallback is not
         // a human rename. Legacy engines retain their existing custom-title behavior.
@@ -152,6 +155,8 @@ export async function syncKimiSessionTitle(options) {
             next.titleKind = "replaceable";
     }
     const changed = JSON.stringify(next) !== JSON.stringify(state);
+    if (!changed && options.ownOnly)
+        return "unchanged";
     if (options.dryRun)
         return !changed ? "unchanged" : replacedPreview ? "would-replace-preview" : "would-update";
     try {

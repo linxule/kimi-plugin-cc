@@ -30,7 +30,7 @@ import { parsePursueArgs } from "../parsing.js";
 import { readArtifact, renderManagedJobOutput, writeArtifact } from "../render.js";
 import type { GoalSummaryRecord } from "../stream-json.js";
 import type { CommandContext } from "../types.js";
-import { assertCliResultSuccess, reassembleProseFromRecords, warnIfSessionIdMissing, warnHookEscapes, hookRefusal } from "./cli-helpers.js";
+import { assertCliResultSuccess, reassembleProseFromRecords, warnIfSessionIdMissing, warnHookEscapes, hookRefusal, restoreSessionPreview, type SessionPreview, type UnfinishedRun } from "./cli-helpers.js";
 import { buildKimiSessionTitle, syncKimiSessionTitle } from "../session-title.js";
 import { shorten } from "../util.js";
 
@@ -267,6 +267,14 @@ async function executePursueJob(
   }
 
   const handlers = createCliCancellationHandlers();
+  let settled: UnfinishedRun["settled"];
+  const preview: SessionPreview = {
+    env: context.env,
+    cwd: job.cwd,
+    promptText: objective,
+    title: buildKimiSessionTitle("pursue", objective),
+    stderr: context.stderr,
+  };
 
   try {
     const executionPlan = executionPlanFromPersisted(job);
@@ -299,6 +307,7 @@ async function executePursueJob(
       budgetMs,
       "pursue.prompt",
     );
+    settled = result;
 
     store.updateRunningJob(job.job_id, observedExecutionFields(result));
     warnHookEscapes(result, "pursue", context.stderr);
@@ -323,14 +332,7 @@ async function executePursueJob(
     ) {
       store.updateRunningJob(job.job_id, { kimi_session_id_source: "announced", kimi_session_id: result.sessionId });
     }
-    await syncKimiSessionTitle({
-      promptText: objective,
-      env: context.env,
-      cwd: job.cwd,
-      sessionId: result.sessionId ?? job.kimi_session_id,
-      title: buildKimiSessionTitle("pursue", objective),
-      stderr: context.stderr,
-    });
+    await syncKimiSessionTitle({ ...preview, sessionId: result.sessionId ?? job.kimi_session_id });
     warnIfSessionIdMissing(result, "pursue", job.job_id, context.stderr);
 
     const header = renderGoalHeader(result.goalSummary, goalStatus);
@@ -371,6 +373,8 @@ async function executePursueJob(
       }) ?? job
     );
   } catch (error) {
+    // Print submits the text after `/goal -- ` as the turn's prompt.
+    await restoreSessionPreview(preview, { submitted: prompt.replace(/^\/goal -- /, ""), store, job, settled, failure: error });
     if (handlers.cancelling) {
       const cancelledError = new RuntimeError(
         "PURSUE_CANCELLED",

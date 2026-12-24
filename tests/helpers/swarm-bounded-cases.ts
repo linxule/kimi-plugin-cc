@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { readFile, writeFile } from 'node:fs/promises';
-import { runLane, textContent, journalEvidence, pairedCalls, collectDatabase, delay, BASE, EXPECTED_VERSION, type Reply, type RunResult } from './swarm-bounded-harness.js';
+import { runLane, textContent, journalEvidence, pairedCalls, collectDatabase, delay, releaseHas, BASE, EXPECTED_VERSION, type Reply, type RunResult } from './swarm-bounded-harness.js';
+import { memberIntervalReport } from './swarm-member-intervals.js';
 import { probeProcessIdentity } from '../../runtime/process-tree.js';
 import { LIFECYCLE_MODES, runLifecycleCase } from './swarm-bounded-lifecycle.js';
 
@@ -23,6 +24,8 @@ function assertCommon(result:RunResult,write:boolean,children:number,cap:number)
  assert.equal(job.operation_kind,write?'swarm-write':'swarm');assert.equal(job.intended_engine,'native-v2');
  assert.equal(result.rawJournals.filter(j=>j.agent!=='main').length,children);
  assert.equal(result.rawJournals.filter(j=>j.agent==='main').length,1);
+ // A parallel session gets the native TaskStop policy only where TaskStop gates Bash detachment.
+ assert.deepEqual(result.toolPolicies,cap>1&&releaseHas('taskstop-gates-detach')?[{disabledTools:['TaskStop']}]:[]);
  assert(result.evidence.peakActiveTurns<=cap);assert.equal(result.evidence.remaining.length,0);
  if(children>=2)assert(result.evidence.peakActiveTurns>=2,'the fixture must positively observe overlapping child turns');
  const main=result.rawJournals.find(j=>j.agent==='main')!;
@@ -256,6 +259,138 @@ export async function runAutoBackgroundCase(single:boolean):Promise<void> {
  await writeFile(path.join(BASE,name,'verified.json'),JSON.stringify({case:name,status:'passed',single,children:single?0:4,peak:result.evidence.peakActiveTurns,postSettlementWrites:false,quiescentBeforeProviderClose:true},null,2));
 }
 
+// A release without `taskstop-gates-detach` always moves a timed-out foreground
+// Bash to the background. The width then rests on Kimi keeping a member run
+// open until its child has no running task and no queued turn. One worker's
+// command outlives its turn; the other's finishes while that worker's final
+// response is still in flight.
+export async function runPromotedTimeoutCase(): Promise<void> {
+  const name = 'auto-background-write';
+  const controls = [
+    { worker: 'worker-1', label: 'outlives', call: 'call_timeout_outlives', holdMs: 3000, replyDelayMs: 0 },
+    { worker: 'worker-2', label: 'inflight', call: 'call_timeout_inflight', holdMs: 1500, replyDelayMs: 2500 },
+  ] as const;
+  let rootCalls = 0;
+  let rootPath = '';
+  const beforeFollowing: any[] = [];
+  const entries = async (): Promise<any[]> => {
+    const text = await readFile(path.join(rootPath, 'auto-background-events.jsonl'), 'utf8').catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return '';
+      throw error;
+    });
+    return text.split('\n').filter(Boolean).map(line => JSON.parse(line));
+  };
+  const tailProcesses = async () => {
+    const events = await entries();
+    const pids = [...new Set<number>(events.map(event => event.pid))];
+    return { time: Date.now(), events, processes: await Promise.all(pids.map(async pid => ({ pid, probe: await probeProcessIdentity(pid) }))) };
+  };
+  const result = await runLane({ name, cap: 2, tasks: 2, retry: false, write: true, budgetSeconds: 45,
+    beforeRun: async ctx => {
+      rootPath = ctx.root;
+      for (const control of controls) {
+        await writeFile(path.join(ctx.workspace, `${control.label}.test.ts`), [
+          "import { test } from 'bun:test';",
+          "import { appendFileSync, writeFileSync } from 'node:fs';",
+          `const log=(event:string)=>appendFileSync(${JSON.stringify(path.join(ctx.root, 'auto-background-events.jsonl'))},JSON.stringify({event,label:${JSON.stringify(control.label)},pid:process.pid,time:Date.now()})+'\\n');`,
+          "process.on('SIGTERM',()=>{log('SIGTERM');process.exit(143);});",
+          `test('promoted command runs to completion',async()=>{log('started');await new Promise(resolve=>setTimeout(resolve,${control.holdMs}));writeFileSync(${JSON.stringify(`promoted-${control.label}.txt`)},${JSON.stringify(`PROMOTED_FINISHED_${control.label}\n`)});log('finished');},20000);`,
+        ].join('\n'));
+      }
+      execFileSync('git', ['add', ...controls.map(control => `${control.label}.test.ts`)], { cwd: ctx.workspace, env: ctx.env });
+      execFileSync('git', ['commit', '-qm', 'add promoted timeout controls'], { cwd: ctx.workspace, env: ctx.env });
+    },
+    afterSettle: async ctx => {
+      const snapshot = async () => {
+        const database = await collectDatabase(ctx.data);
+        const tail = await tailProcesses();
+        const pids = new Set<number>([...ctx.observedProcessIdentities.map(identity => identity.pid), ...tail.processes.map(entry => entry.pid), ...database.recovery.flatMap((row: any) => row.payload.launches.flatMap((launch: any) => launch.identities.map((identity: any) => identity.pid)))]);
+        return { ...tail, activeResponses: ctx.activeResponseCount(), processes: await Promise.all([...pids].map(async pid => ({ pid, probe: await probeProcessIdentity(pid) }))) };
+      };
+      const before = await snapshot();
+      await delay(1000);
+      return { before, after: await snapshot() };
+    },
+    handler: async info => {
+      if (!info.worker) {
+        rootCalls++;
+        if (rootCalls === 1) return wave('call_auto_first', tasks(1, 2));
+        if (rootCalls === 2) {
+          beforeFollowing.push(await tailProcesses());
+          return wave('call_auto_following', tasks(3, 2));
+        }
+        return { text: 'PROMOTED_TIMEOUT_COMPLETE' };
+      }
+      const control = controls.find(entry => entry.worker === info.worker);
+      if (control === undefined) return { text: 'Following wave completed', delayMs: 1000 };
+      if (info.workerAttempt === 1) {
+        return { tool: { name: 'Bash', id: control.call, args: { command: `bun test ${control.label}.test.ts`, description: `Promoted timeout control ${control.label}`, timeout: 1, run_in_background: false } } };
+      }
+      return { text: `${control.label} turn ${info.workerAttempt} complete`, delayMs: info.workerAttempt === 2 ? control.replyDelayMs : 0 };
+    },
+  });
+  await writeFile(path.join(BASE, name, 'auto-background-evidence.json'), JSON.stringify({ promoted: true, rootCalls, beforeFollowing, settlement: result.afterSettleReport }, null, 2));
+  assertCommon(result, true, 4, 2);
+  assert.equal(rootCalls, 3);
+
+  const report = memberIntervalReport(result.rawJournals);
+  await writeFile(path.join(BASE, name, 'member-intervals.json'), JSON.stringify(report, null, 2));
+  assert(report.members.every(member => member.end !== undefined), 'every member run must have ended');
+  assert.deepEqual(report.outside, [], 'every child turn must fall inside a member run of that child');
+  assert(report.peakOpenMembers <= 2, 'no more member runs may be open at once than the width');
+  const first = report.members.filter(member => member.parentToolCallId === 'call_auto_first');
+  const following = report.members.filter(member => member.parentToolCallId === 'call_auto_following');
+  assert.equal(first.length, 2);
+  assert.equal(following.length, 2);
+  assert(report.members.every(member => member.end !== undefined), 'every member run must be recorded as terminated');
+  const firstResolved = Math.max(...first.map(member => member.end!));
+  assert(following.every(member => member.start >= firstResolved), 'the following wave must start after every first-wave member run resolved');
+
+  const settlement = result.afterSettleReport as { before: any; after: any };
+  const events: any[] = settlement.before.events;
+  for (const control of controls) {
+    const pair = byCall(result, control.call);
+    const rawOutput = pair.result.result.output;
+    const output = typeof rawOutput === 'string' ? rawOutput : rawOutput.map((part: any) => part.text ?? '').join('\n');
+    assert(!pair.result.result.isError, output);
+    assert.match(output, /status: running/);
+    assert.match(output, /automatic_notification: true/);
+    const taskId = output.match(/task_id: (\S+)/)?.[1];
+    assert(taskId, `${control.label} must actually enter the native timeout promotion`);
+    const finished = events.find(event => event.event === 'finished' && event.label === control.label);
+    assert(finished, `${control.label} must run to completion in the background`);
+    const member = first.find(entry => entry.agent === pair.agent);
+    assert(member, `${control.label} ran in a first-wave member`);
+    assert(member.end! >= finished.time, `${control.label}: the member run must stay open until its promoted command has finished`);
+    const journal = result.rawJournals.find(entry => entry.agent === pair.agent)!;
+    const notified = journal.events.filter(event => JSON.stringify(event).includes(taskId) && /"status":"completed"/.test(JSON.stringify(event)));
+    assert(notified.length > 0, `${control.label}: the child must be told its own task completed`);
+    assert(notified.every(event => event.time <= member.end!), `${control.label}: the completion must reach the child inside its member run`);
+    assert(result.patches.some(patch => patch.text.includes(`PROMOTED_FINISHED_${control.label}`)), `${control.label}: the patch must capture what the promoted command wrote`);
+  }
+  assert(!events.some(event => event.event === 'SIGTERM'), 'a promoted command that finishes on its own must not be signalled');
+
+  assert.equal(beforeFollowing.length, 1);
+  for (const control of controls) {
+    assert(beforeFollowing[0].events.some((event: any) => event.event === 'finished' && event.label === control.label), `${control.label} must have finished before the coordinator could start the next wave`);
+  }
+  for (const entry of beforeFollowing[0].processes) {
+    assert(entry.probe.complete);
+    assert.equal(entry.probe.identity, undefined, 'promoted commands must be gone before the next wave starts');
+  }
+  for (const snap of [settlement.before, settlement.after]) {
+    assert.equal(snap.activeResponses, 0);
+    assert(snap.processes.length > 0);
+    assert(snap.events.every((event: any) => event.time <= result.settledAt), 'no promoted command may write after runSwarm returns');
+    for (const entry of snap.processes) {
+      assert(entry.probe.complete);
+      assert.equal(entry.probe.identity, undefined, 'promoted work must be gone before provider cleanup');
+    }
+  }
+  assert.deepEqual(settlement.before.events, settlement.after.events, 'no fixture activity may occur after runSwarm returns');
+  await writeFile(path.join(BASE, name, 'verified.json'), JSON.stringify({ case: name, status: 'passed', promoted: true, children: 4, peak: result.evidence.peakActiveTurns, peakOpenMembers: report.peakOpenMembers, turnsOutsideMemberRuns: 0, postSettlementWrites: false, quiescentBeforeProviderClose: true }, null, 2));
+}
+
 export async function runRecoveryCase(mode:string):Promise<void> {
  const contextError={error:{code:'context_length_exceeded',type:'invalid_request_error',message:'Context length exceeded. See https://example.invalid/docs/rate-limits for limits.'}};
  const result=await runLane({name:mode,cap:4,tasks:4,retry:false,holdMs:193000,budgetSeconds:250,
@@ -290,6 +425,7 @@ if(import.meta.main){
  if((ADMISSION_CASES as readonly string[]).includes(mode))await runAdmissionCase(mode);
  else if((RECOVERY_CASES as readonly string[]).includes(mode))await runRecoveryCase(mode);
  else if(mode==='background-denial')await runBackgroundDenialCase();
+ else if(mode==='auto-background-write'&&!releaseHas('taskstop-gates-detach'))await runPromotedTimeoutCase();
  else if(mode==='auto-background-write'||mode==='single-auto-background-write')await runAutoBackgroundCase(mode==='single-auto-background-write');
  else if((LIFECYCLE_MODES as readonly string[]).includes(mode))await runLifecycleCase(mode as Parameters<typeof runLifecycleCase>[0]);
  else throw Error(`unknown bounded swarm case: ${mode}`);

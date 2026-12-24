@@ -17,7 +17,7 @@ import { assertScopeSupported, resolveReadScope, serializeReadScope } from "../r
 import { renderManagedJobOutput, writeArtifact } from "../render.js";
 import { RuntimeError } from "../errors.js";
 import { resolveRepoIdentity } from "../git.js";
-import { captureTimeoutPartialOutput, assertCliResultSuccess, reassembleProseFromRecords, warnIfSessionIdMissing, warnHookEscapes, hookRefusal } from "./cli-helpers.js";
+import { captureTimeoutPartialOutput, assertCliResultSuccess, reassembleProseFromRecords, warnIfSessionIdMissing, warnHookEscapes, hookRefusal, restoreSessionPreview } from "./cli-helpers.js";
 import { buildKimiSessionTitle, syncKimiSessionTitle } from "../session-title.js";
 import { appendSessionReferences, resolveSessionReferences, withReferenceReadRoots } from "../session-references.js";
 const REVIEW_AGENT_PROFILE_PLACEHOLDER = "<cli-client>";
@@ -94,6 +94,14 @@ export async function runReview(argv, context, commandType) {
     const cancel = reviewConfig.cancellation;
     const handlers = createCliCancellationHandlers();
     store.updateRunningJob(job.job_id, { phase: "turn-running" });
+    let settled;
+    const preview = {
+        env: context.env,
+        cwd: job.cwd,
+        promptText: `Review target: ${reviewContext.targetDescription}${parsed.focus ? `. Focus: ${parsed.focus}` : ""}`,
+        title: buildKimiSessionTitle(commandType, parsed.focus ?? reviewContext.targetDescription),
+        stderr: context.stderr,
+    };
     try {
         const result = await runCliPromptWithBudget({
             cwd: context.cwd,
@@ -110,6 +118,7 @@ export async function runReview(argv, context, commandType) {
             onSpawn: async (pid) => { await recordKimiSpawnIdentity(store, job.job_id, pid); },
             signal: handlers.signal,
         }, job.budget_ms ?? KIMI_REVIEW_PROMPT_TIMEOUT_MS, `${commandType}.prompt`);
+        settled = result;
         store.updateRunningJob(job.job_id, observedExecutionFields(result));
         if (handlers.cancelling) {
             throw new RuntimeError(cancel.errorCodes.cancelled, cancel.cancelMessages.afterPrompt, `${commandType}.runtime`);
@@ -123,14 +132,7 @@ export async function runReview(argv, context, commandType) {
             // Never persist an empty ID because NULL represents a missing session ID.
             store.updateRunningJob(job.job_id, { kimi_session_id_source: "announced", kimi_session_id: result.sessionId });
         }
-        await syncKimiSessionTitle({
-            promptText: `Review target: ${reviewContext.targetDescription}${parsed.focus ? `. Focus: ${parsed.focus}` : ""}`,
-            env: context.env,
-            cwd: job.cwd,
-            sessionId: result.sessionId ?? job.kimi_session_id,
-            title: buildKimiSessionTitle(commandType, parsed.focus ?? reviewContext.targetDescription),
-            stderr: context.stderr,
-        });
+        await syncKimiSessionTitle({ ...preview, sessionId: result.sessionId ?? job.kimi_session_id });
         // Match ask/rescue: gate on the JOB row's pre-call session id so that
         // a future --resume code path won't warn on a resumed review whose
         // prior session id remains valid even if this turn didn't re-announce.
@@ -154,6 +156,7 @@ export async function runReview(argv, context, commandType) {
     catch (error) {
         const classified = classifyManagedCommandFailure(error, commandType, job.job_id, { background: job.background, budgetMs: job.budget_ms ?? KIMI_REVIEW_PROMPT_TIMEOUT_MS });
         const partialOutput = await captureTimeoutPartialOutput(classified, store, job, context.env, handlers.signal);
+        await restoreSessionPreview(preview, { submitted: previewPrompt, store, job, settled, failure: error });
         if (handlers.cancelling) {
             const cancelledError = new RuntimeError(cancel.errorCodes.cancelled, cancel.cancelMessages.default, `${commandType}.runtime`, error instanceof Error ? { cause: error } : undefined);
             await markJobCancelled(store, paths, job, cancel.cancelledSummary, cancelledError);

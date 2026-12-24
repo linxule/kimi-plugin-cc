@@ -385,6 +385,19 @@ export class JobStore {
       sessionId, exceptJobId));
   }
 
+  /** True when another job in this job's repository submitted the same prompt,
+   * has recorded no session, and was alive inside the window: a session that
+   * opens with that prompt could be its own. A job elsewhere runs in another
+   * directory, which the session lookup already excludes. */
+  hasUnboundTwin(jobId: string, fromMs: number, toMs: number): boolean {
+    return Boolean(this.db.get(
+      `SELECT 1 FROM jobs me JOIN jobs twin
+         ON twin.repo_id = me.repo_id AND twin.prompt_digest = me.prompt_digest AND twin.job_id != me.job_id
+       WHERE me.job_id = ? AND twin.kimi_session_id IS NULL AND twin.created_at <= ?
+         AND (twin.status = 'running' OR twin.updated_at >= ?) LIMIT 1`,
+      jobId, new Date(toMs).toISOString(), new Date(fromMs).toISOString()));
+  }
+
   /** Every job recorded for a Kimi session, across repos and states, oldest first. */
   listJobsBySessionId(sessionId: string): JobRecord[] {
     return this.db.all<DbRow>("SELECT * FROM jobs WHERE kimi_session_id = ? ORDER BY created_at", sessionId).map(hydrateRow);

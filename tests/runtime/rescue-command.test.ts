@@ -3,10 +3,12 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { runCancel } from "../../runtime/commands/cancel.js";
+import { runPursue } from "../../runtime/commands/pursue.js";
 import { runRescue } from "../../runtime/commands/rescue.js";
 import { rawTaskTextFromSubmittedPrompt } from "../../runtime/commands/repair-sessions.js";
 import { runResult } from "../../runtime/commands/result.js";
 import { runStatus } from "../../runtime/commands/status.js";
+import { resolveRepoIdentity } from "../../runtime/git.js";
 import { JobStore } from "../../runtime/job-store.js";
 import { digestPrompt, waitForTerminalJob } from "../../runtime/jobs.js";
 import { resolvePluginPaths } from "../../runtime/paths.js";
@@ -149,6 +151,47 @@ describe("rescue command lifecycle", () => {
         lastPrompt: "Implement the requested fix" });
       const argv = (JSON.parse(await readFile(invocationPath, "utf8")) as { argv: string[] }).argv;
       expect(rawTaskTextFromSubmittedPrompt("rescue", promptFromArgv(argv))).toBe("Implement the requested fix");
+    } finally {
+      await cleanupTestPath(pluginDataRoot);
+      await cleanupTestPath(repoRoot);
+      await cleanupTestPath(kimiHome);
+    }
+  });
+
+  test.each([
+    ["rescue", "Kimi Rescue: Fix the flaky retry test"],
+    ["pursue", "Kimi Pursue: Fix the flaky retry test"],
+  ] as const)("a fresh %s whose turn fails shows the raw request, not the submitted prompt", async (commandType, title) => {
+    const pluginDataRoot = await createTestPluginDataRoot(`${commandType}-failed-preview`);
+    const repoRoot = await createGitRepoFixture(`${commandType}-failed-preview-repo`);
+    const kimiHome = await createTestPluginDataRoot(`${commandType}-failed-preview-kimi-home`);
+    const invocationPath = path.join(pluginDataRoot, "failed-preview.jsonl");
+    const sessionId = "session_cdcdcdcd-cdcd-4dcd-8dcd-cdcdcdcdcdcd";
+    const env = {
+      ...makeMockEnv(pluginDataRoot, "turn-failure", invocationPath),
+      KIMI_CODE_HOME: kimiHome,
+      KIMI_PLUGIN_CC_MOCK_SESSION_ID: sessionId,
+      KIMI_PLUGIN_CC_MOCK_PROMPT_METADATA: "1",
+    };
+    try {
+      const context = makeContext(repoRoot, env);
+      // The run of spaces reaches Kimi's goal parser, which collapses it before the turn is submitted.
+      const argv = ["--turns", "3", "Fix   the", "flaky retry test"];
+      // Both commands report a failed run as a failed job.
+      await (commandType === "rescue" ? runRescue(argv.slice(2), context) : runPursue(argv, context)).catch(() => undefined);
+      const store = new JobStore(resolvePluginPaths(env));
+      try {
+        // The failing run never announced its session, so the job holds no id for it.
+        const { repoId } = await resolveRepoIdentity(repoRoot);
+        expect(store.listJobs({ repoId }).map((job) => [job.operation_kind, job.status, job.kimi_session_id])).toEqual([[commandType, "failed", null]]);
+      } finally {
+        store.close();
+      }
+      const state = JSON.parse(await readFile(path.join(kimiHome, "sessions/wd_mock", sessionId, "state.json"), "utf8")) as Record<string, unknown>;
+      expect(state).toMatchObject({ title, titleKind: "replaceable", lastPrompt: "Fix the flaky retry test" });
+      // The mock stored the submitted prompt there; the session was found by it.
+      const submitted = promptFromArgv((JSON.parse(await readFile(invocationPath, "utf8")) as { argv: string[] }).argv);
+      expect(submitted.length).toBeGreaterThan("Fix the flaky retry test".length);
     } finally {
       await cleanupTestPath(pluginDataRoot);
       await cleanupTestPath(repoRoot);

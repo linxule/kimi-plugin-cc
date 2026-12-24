@@ -193,6 +193,40 @@ describe("read-only command handlers", () => {
     }
   });
 
+  // Kimi 2.11.0 print stores the submitted prompt as the session's preview and
+  // title when the turn starts, and announces the session id only when it ends.
+  test.each([
+    ["ask", ["Where", "are", "sessions", "stored?"], "Kimi Ask: Where are sessions stored?", "Where are sessions stored?"],
+    ["review", [], "Kimi Review: current working tree changes", "Review target: current working tree changes"],
+    ["challenge", ["the", "retry", "design"], "Kimi Challenge: the retry design",
+      "Review target: current working tree changes. Focus: the retry design"],
+  ] as const)("a fresh %s whose turn fails shows the raw request, not the submitted prompt", async (commandType, argv, title, preview) => {
+    const pluginDataRoot = await createTestPluginDataRoot(`${commandType}-failed-preview`);
+    const kimiHome = await createTestPluginDataRoot(`${commandType}-failed-preview-kimi-home`);
+    const repoRoot = await createGitRepoFixture(`${commandType}-failed-preview-git`);
+    const sessionId = "session_efefefef-efef-4efe-8efe-efefefefefef";
+    const invocationPath = path.join(pluginDataRoot, "invocation.jsonl");
+    const env = {
+      ...makeMockEnv(pluginDataRoot, "turn-failure", invocationPath),
+      KIMI_CODE_HOME: kimiHome,
+      KIMI_PLUGIN_CC_MOCK_SESSION_ID: sessionId,
+      KIMI_PLUGIN_CC_MOCK_PROMPT_METADATA: "1",
+    };
+    try {
+      const context = makeContext(repoRoot, env);
+      await expect(commandType === "ask" ? runAsk([...argv], context) : runReview([...argv], context, commandType))
+        .rejects.toThrow("exited before completing");
+      const state = JSON.parse(await readFile(path.join(kimiHome, "sessions/wd_mock", sessionId, "state.json"), "utf8")) as Record<string, unknown>;
+      expect(state).toMatchObject({ title, titleKind: "replaceable", lastPrompt: preview });
+      // The mock stored the submitted prompt there; the session was found by it, never announced.
+      expect((await readSubmittedPrompt(invocationPath)).length).toBeGreaterThan(preview.length);
+    } finally {
+      await cleanupTestPath(pluginDataRoot);
+      await cleanupTestPath(kimiHome);
+      await cleanupTestPath(repoRoot);
+    }
+  });
+
   test("runReview returns prose passthrough and sets the review command label", async () => {
     const pluginDataRoot = await createTestPluginDataRoot("review-command");
     const kimiHome = await createTestPluginDataRoot("review-command-kimi-home");

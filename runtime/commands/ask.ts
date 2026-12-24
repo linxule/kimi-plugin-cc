@@ -32,7 +32,7 @@ import { readArtifact, renderManagedJobOutput, writeArtifact } from "../render.j
 import type { CommandContext } from "../types.js";
 import { classifyManagedCommandFailure } from "../kimi-errors.js";
 import { startBackgroundJob } from "../background-spawn.js";
-import { warnInheritedBudget, captureTimeoutPartialOutput, assertCliResultSuccess, reassembleProseFromRecords, warnIfSessionIdMissing, warnHookEscapes, resolveResumeSession, assertNetworkResumeConfined, resumeBudget, hookRefusal } from "./cli-helpers.js";
+import { warnInheritedBudget, captureTimeoutPartialOutput, assertCliResultSuccess, reassembleProseFromRecords, warnIfSessionIdMissing, warnHookEscapes, resolveResumeSession, assertNetworkResumeConfined, resumeBudget, hookRefusal, restoreSessionPreview, type SessionPreview, type UnfinishedRun } from "./cli-helpers.js";
 import { buildKimiSessionTitle, syncKimiSessionTitle } from "../session-title.js";
 import { appendSessionReferences, resolveSessionReferences, stripSessionReferences, withReferenceReadRoots } from "../session-references.js";
 import { shorten } from "../util.js";
@@ -186,6 +186,14 @@ export async function executeAskJob(
   const askConfig = getManagedCommandConfig("ask");
   const cancel = askConfig.cancellation;
   let handlers: ReturnType<typeof createCliCancellationHandlers> | undefined;
+  let settled: UnfinishedRun["settled"];
+  const preview: SessionPreview = {
+    env: context.env,
+    cwd: job.cwd,
+    promptText: askPromptSubject(prompt),
+    title: buildKimiSessionTitle("ask", askPromptSubject(prompt)),
+    stderr: context.stderr,
+  };
 
   try {
     // Re-verify in the worker so a background job cannot outlive or bypass
@@ -235,6 +243,7 @@ export async function executeAskJob(
       job.budget_ms ?? KIMI_ASK_PROMPT_TIMEOUT_MS,
       "ask.prompt",
     );
+    settled = result;
 
     store.updateRunningJob(job.job_id, observedExecutionFields(result));
 
@@ -260,14 +269,7 @@ export async function executeAskJob(
       // Never persist an empty ID because NULL represents a missing session ID.
       store.updateRunningJob(job.job_id, { kimi_session_id_source: "announced", kimi_session_id: result.sessionId });
     }
-    await syncKimiSessionTitle({
-      promptText: askPromptSubject(prompt),
-      env: context.env,
-      cwd: job.cwd,
-      sessionId: result.sessionId ?? job.kimi_session_id,
-      title: buildKimiSessionTitle("ask", askPromptSubject(prompt)),
-      stderr: context.stderr,
-    });
+    await syncKimiSessionTitle({ ...preview, sessionId: result.sessionId ?? job.kimi_session_id });
     // For ask, missing session id breaks both -r (latest-resume) and
     // explicit --resume <id>. Warn loudly so the user notices before
     // they try to continue the conversation.
@@ -297,6 +299,7 @@ export async function executeAskJob(
     const classified = error instanceof RuntimeError && error.stage === "ask.hook-check" ? error
       : classifyManagedCommandFailure(error, "ask", job.job_id, { background: job.background, budgetMs: job.budget_ms ?? KIMI_ASK_PROMPT_TIMEOUT_MS });
     const partialOutput = await captureTimeoutPartialOutput(classified, store, job, context.env, handlers?.signal);
+    await restoreSessionPreview(preview, { submitted: prompt, store, job, settled, failure: error });
     if (handlers?.cancelling) {
       const cancelledError = new RuntimeError(
         cancel.errorCodes.cancelled,

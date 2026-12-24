@@ -40,11 +40,17 @@ export interface SyncKimiSessionTitleOptions {
    */
   promptText?: string;
   /**
-   * Repair only: replace a native-v2 preview only when it is blank or one of
-   * these verified plugin prompts. Omitted after a settled run, whose request
-   * is the session's latest prompt (print mode never writes lastPrompt).
+   * Replace a native-v2 preview, and a title, only when it is blank or one of
+   * these plugin prompts. Omitted after a completed run, whose request is the
+   * session's latest prompt.
    */
   ownPrompts?: readonly string[];
+  /**
+   * With `ownPrompts`, after a run that did not complete: a blank preview or
+   * title stays blank, and a session this changes nothing in is left untouched.
+   * Print stores the submitted prompt in both as its turn starts (2.11.0+).
+   */
+  ownOnly?: boolean;
   /** Repair previews/indexing without changing existing titles. */
   preserveTitle?: boolean;
   requireNativeV2?: boolean;
@@ -215,12 +221,15 @@ export async function syncKimiSessionTitle(
   const generatedTitle = state.titleKind === "generated";
   const next = { ...state };
   const preview = options.promptText === undefined ? undefined : promptMetadataText(options.promptText);
+  const replaceable = (existing: unknown): boolean => options.ownPrompts === undefined ? true
+    : typeof existing !== "string" || !existing.trim() ? options.ownOnly !== true
+    : isOwnPrompt(existing, options.ownPrompts);
   const blankPreview = typeof state.lastPrompt !== "string" || !state.lastPrompt.trim();
-  if (nativeV2 && preview && (blankPreview || !options.ownPrompts || isOwnPrompt(state.lastPrompt as string, options.ownPrompts))) {
+  if (nativeV2 && preview && replaceable(state.lastPrompt)) {
     next.lastPrompt = preview;
   }
   const replacedPreview = !blankPreview && next.lastPrompt !== state.lastPrompt;
-  if (!options.preserveTitle && !customTitle && !generatedTitle) {
+  if (!options.preserveTitle && !customTitle && !generatedTitle && replaceable(state.title)) {
     next.title = promptMetadataText(options.title)?.slice(0, KIMI_SESSION_TITLE_MAX_LENGTH) ?? "Kimi Session";
     // Native UI generation must remain eligible; a deterministic fallback is not
     // a human rename. Legacy engines retain their existing custom-title behavior.
@@ -229,6 +238,7 @@ export async function syncKimiSessionTitle(
   }
 
   const changed = JSON.stringify(next) !== JSON.stringify(state);
+  if (!changed && options.ownOnly) return "unchanged";
   if (options.dryRun) return !changed ? "unchanged" : replacedPreview ? "would-replace-preview" : "would-update";
   try {
     if (changed && !(await writeStateFileAtomic(statePath, `${JSON.stringify(next, null, 2)}\n`, stateFileMode, stateRead.text))) {

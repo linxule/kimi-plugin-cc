@@ -296,7 +296,8 @@ var BASELINE = Object.freeze([
   "agent-state",
   "modern-ws-control",
   "bounded-swarm",
-  "web-json-ready"
+  "web-json-ready",
+  "taskstop-gates-detach"
 ]);
 var STOCK_29 = Object.freeze([
   "hook-schema",
@@ -305,7 +306,8 @@ var STOCK_29 = Object.freeze([
   "text-block-result",
   "print-cancels-plan",
   "local-environment",
-  "bounded-swarm"
+  "bounded-swarm",
+  "taskstop-gates-detach"
 ]);
 var STOCK_291 = Object.freeze([
   ...STOCK_29,
@@ -315,13 +317,16 @@ var STOCK_2100 = Object.freeze([
   ...STOCK_291,
   "hook-config-watch"
 ]);
+var STOCK_2110 = Object.freeze(STOCK_2100.filter((capability) => capability !== "taskstop-gates-detach"));
 var KIMI_V2_RELEASES = Object.freeze([
   { version: "2.8.0", commit: "46d9085f", scope: "all", capabilities: BASELINE },
   { version: "2.8.1", commit: "62402f17", scope: "all", capabilities: BASELINE },
   { version: "2.9.0", commit: "914549ff", scope: "all", capabilities: STOCK_29 },
   { version: "2.9.1", commit: "7216a4ce", scope: "all", capabilities: STOCK_291 },
   { version: "2.10.0", commit: "1597e9c3", scope: "all", capabilities: STOCK_2100 },
-  { version: "2.10.1", commit: "a0315bca", scope: "all", capabilities: STOCK_2100 }
+  { version: "2.10.1", commit: "a0315bca", scope: "all", capabilities: STOCK_2100 },
+  { version: "2.10.2", commit: "817e5b32", scope: "all", capabilities: STOCK_2100 },
+  { version: "2.11.0", commit: "5ee2c92e", scope: "all", capabilities: STOCK_2110 }
 ]);
 var BORROWABLE_CAPABILITIES = new Set([
   "local-environment",

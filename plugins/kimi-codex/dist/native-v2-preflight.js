@@ -189,8 +189,8 @@ export function experimentalSelectorsWarning(selectors) {
 /**
  * Find v2-only experimental features this plugin runs its tasks without.
  * A plan-less launch refuses on them; an uncertified release only warns.
- * Sources (per-flag precedence upstream is env → [experimental] config →
- * master flag → default): the `[experimental]` table keys `tower` and
+ * Sources (upstream resolves a flag from its own env variable first, then
+ * its release stage, config and default): the `[experimental]` table keys `tower` and
  * `subagent_fork` in `<kimiHome>/config.toml`, and the per-flag env vars
  * `KIMI_CODE_EXPERIMENTAL_TOWER` / `KIMI_CODE_EXPERIMENTAL_SUBAGENT_FORK`.
  * Truthy = boolean true, or a string in {"1","true","yes","on"} (trimmed,

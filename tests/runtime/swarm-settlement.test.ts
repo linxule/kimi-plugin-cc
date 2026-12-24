@@ -69,9 +69,12 @@ async function runFault(options: { kind: FaultKind; complete?: boolean; cancelli
   let identityCallbackCalls = 0;
   let cancelling = false;
   let durableBeforeThrow: SwarmRecoveryRecord | undefined;
+  const restores: unknown[][] = [];
   const controller = new AbortController();
   const bindings = {
     RuntimeError,
+    buildKimiSessionTitle: (label: string, text: string) => `${label}: ${text}`,
+    restoreSessionPreview: async (...args: unknown[]) => { restores.push(args); },
     ResponseTimeoutError: cli.ResponseTimeoutError,
     recordRecoveryEvent: recovery.recordRecoveryEvent,
     recordPrintSnapshot: recovery.recordPrintSnapshot,
@@ -144,10 +147,12 @@ async function runFault(options: { kind: FaultKind; complete?: boolean; cancelli
   expect(durableBeforeThrow!.launches[0]!.identities).toEqual([rootIdentity, childIdentity]);
   expect(durableBeforeThrow!.launches[0]!.uncertain).toBe(options.complete === false);
   return { result, fault, retained, captureCalls, stderr: stderr.join(""), durableBeforeThrow,
-    finalRecovery: snapshots.at(-1)! };
+    finalRecovery: snapshots.at(-1)!, restores };
 }
 
 function assertCaptureSkipped(outcome: Awaited<ReturnType<typeof runFault>>) {
+  // A Kimi process that may still be alive still owns its session's metadata.
+  expect(outcome.restores).toEqual([]);
   expect(outcome.captureCalls).toEqual([]);
   expect(outcome.retained).toBe(true);
   expect(outcome.result.error.details).toMatchObject({
@@ -207,12 +212,19 @@ describe("emitted swarm process-settlement integration", () => {
     expect(outcome.finalRecovery.patchPath).toBe(patchPath);
     expect(outcome.result.error.details.patch_capture_skipped).toBeUndefined();
     expect(outcome.stderr).toContain("partial patch captured");
+    expect(outcome.restores).toHaveLength(1);
+    expect(outcome.restores[0]).toMatchObject([
+      // The preview carries the print's directory (the worktree); the job keeps the user's.
+      { cwd: worktree, promptText: "objective", title: "swarm-write: objective" },
+      { submitted: "prompt", job: { job_id: "settlement-probe", cwd: "/virtual/user-repo" }, settled: undefined, failure: outcome.fault },
+    ]);
   });
 
   test("ordinary cancellation still captures the partial patch and stays cancelled", async () => {
     const outcome = await runFault({ kind: "ordinary", cancelling: true });
     expect(outcome.result.status).toBe("cancelled");
     expect(outcome.result.error.code).toBe("SWARM_CANCELLED");
+    expect(outcome.restores).toHaveLength(1);
     expect(outcome.captureCalls).toEqual([worktree]);
     expect(outcome.finalRecovery.patchPath).toBe(patchPath);
     expect(outcome.result.error.details.patch_capture_skipped).toBeUndefined();

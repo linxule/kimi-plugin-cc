@@ -17,9 +17,10 @@ interface DirectoryIdentity {
 
 /**
  * Called only for our fresh, stopped, journal-proven session before its first
- * print turn. TaskStop is already denied by the managed hook; disabling it in
- * native policy also makes Bash's allowBackground false for every child,
- * including its automatic foreground-timeout detachment path.
+ * print turn, and only on `taskstop-gates-detach` releases. TaskStop is already
+ * denied by the managed hook; disabling it in native policy there also makes
+ * Bash's allowBackground false for every child, including its automatic
+ * foreground-timeout detachment path.
  */
 export async function installBoundedSwarmToolPolicy(
   kimiHome: string,

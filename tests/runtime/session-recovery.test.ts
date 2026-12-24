@@ -80,6 +80,27 @@ describe("bounded native-v2 session recovery", () => {
     expect(store.hasSessionId(candidate.id, "other")).toBe(false);
     expect(await recover()).toEqual({ reason: "none" });
   });
+  test("another job with the same prompt and no recorded session refuses the lookup", async () => {
+    const candidate = await state();
+    const job = (job_id: string, prompt_digest = DIGEST, kimi_session_id: string | null = null, repo_id = "repo") =>
+      store.createJob({ job_id, repo_id, command_type: "ask", cwd: root, model: null, thinking: null,
+        background: false, pid: null, kimi_pid: null, status: "running", kimi_session_id, agent_profile: "test",
+        prompt_digest, summary: "test", final_output_path: null, stream_log_path: "unused", error: null });
+    const lookup = () => recoverSessionIdFromStore({ kimiHome: root, cwd: root, spawnedAt, settledAt: Date.now() + 1_000,
+      promptDigest: DIGEST, store, jobId: "current" });
+    job("current");
+    job("other-prompt", digestPrompt("a different prompt"));
+    job("bound", DIGEST, `session_${randomUUID()}`);
+    job("other-repo", DIGEST, null, "elsewhere");
+    expect(await lookup()).toEqual({ sessionId: candidate.id });
+    job("twin");
+    expect(await lookup()).toEqual({ reason: "same_prompt_job" });
+    store.markFailed("twin", { summary: "test", error: null });
+    // Ended inside the window: its session could still be the candidate.
+    expect(store.hasUnboundTwin("current", spawnedAt, Date.now() + 1_000)).toBe(true);
+    // Ended before the window opened: it cannot have created a session inside it.
+    expect(store.hasUnboundTwin("current", Date.now() + 60_000, Date.now() + 120_000)).toBe(false);
+  });
   test("journal digest binds the candidate to this spawn", async () => {
     await state({}, "wd_test", journalFor(userMessage("a different prompt")));
     expect(await recover()).toEqual({ reason: "digest_mismatch:1" });

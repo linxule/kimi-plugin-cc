@@ -13,7 +13,7 @@ import { writeInvocationLogHeader } from "../logging.js";
 import { ensurePluginPaths, resolvePluginPaths } from "../paths.js";
 import { parsePursueArgs } from "../parsing.js";
 import { readArtifact, renderManagedJobOutput, writeArtifact } from "../render.js";
-import { assertCliResultSuccess, reassembleProseFromRecords, warnIfSessionIdMissing, warnHookEscapes, hookRefusal } from "./cli-helpers.js";
+import { assertCliResultSuccess, reassembleProseFromRecords, warnIfSessionIdMissing, warnHookEscapes, hookRefusal, restoreSessionPreview } from "./cli-helpers.js";
 import { buildKimiSessionTitle, syncKimiSessionTitle } from "../session-title.js";
 import { shorten } from "../util.js";
 // /kimi:pursue — experimental autonomous goal mode (kimi-code 0.8.0+).
@@ -197,6 +197,14 @@ async function executePursueJob(jobId, prompt, objective, budgetMs, context) {
         }
     }
     const handlers = createCliCancellationHandlers();
+    let settled;
+    const preview = {
+        env: context.env,
+        cwd: job.cwd,
+        promptText: objective,
+        title: buildKimiSessionTitle("pursue", objective),
+        stderr: context.stderr,
+    };
     try {
         const executionPlan = executionPlanFromPersisted(job);
         store.updateRunningJob(job.job_id, { phase: "turn-running" });
@@ -223,6 +231,7 @@ async function executePursueJob(jobId, prompt, objective, budgetMs, context) {
             onSpawn: async (pid) => { await recordKimiSpawnIdentity(store, job.job_id, pid); },
             signal: handlers.signal,
         }, budgetMs, "pursue.prompt");
+        settled = result;
         store.updateRunningJob(job.job_id, observedExecutionFields(result));
         warnHookEscapes(result, "pursue", context.stderr);
         if (handlers.cancelling) {
@@ -241,14 +250,7 @@ async function executePursueJob(jobId, prompt, objective, budgetMs, context) {
             result.sessionId !== job.kimi_session_id) {
             store.updateRunningJob(job.job_id, { kimi_session_id_source: "announced", kimi_session_id: result.sessionId });
         }
-        await syncKimiSessionTitle({
-            promptText: objective,
-            env: context.env,
-            cwd: job.cwd,
-            sessionId: result.sessionId ?? job.kimi_session_id,
-            title: buildKimiSessionTitle("pursue", objective),
-            stderr: context.stderr,
-        });
+        await syncKimiSessionTitle({ ...preview, sessionId: result.sessionId ?? job.kimi_session_id });
         warnIfSessionIdMissing(result, "pursue", job.job_id, context.stderr);
         const header = renderGoalHeader(result.goalSummary, goalStatus);
         const prose = reassembleProseFromRecords(result.records);
@@ -278,6 +280,8 @@ async function executePursueJob(jobId, prompt, objective, budgetMs, context) {
         }) ?? job);
     }
     catch (error) {
+        // Print submits the text after `/goal -- ` as the turn's prompt.
+        await restoreSessionPreview(preview, { submitted: prompt.replace(/^\/goal -- /, ""), store, job, settled, failure: error });
         if (handlers.cancelling) {
             const cancelledError = new RuntimeError("PURSUE_CANCELLED", "Pursue cancelled by user request.", "pursue.runtime", error instanceof Error ? { cause: error } : undefined);
             return await markJobCancelled(store, paths, job, "Pursue cancelled by user request.", cancelledError, {

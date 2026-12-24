@@ -2,9 +2,11 @@ import { RuntimeError } from "../errors.js";
 import { ResponseTimeoutError, type CliClientResult } from "../cli-client.js";
 import { observedExecutionFields, reconcileHistoricalJobProvenance, type KimiOperationKind } from "../kimi-engine.js";
 import type { CreateJobInput, JobRecord, JobStore } from "../job-store.js";
+import { digestPrompt } from "../jobs.js";
 import { capitalize, type PartialJobOutput } from "../render.js";
 import type { StreamJsonRecord } from "../stream-json.js";
 import { resolveKimiHome } from "../kimi-home.js";
+import { syncKimiSessionTitle, type SyncKimiSessionTitleOptions } from "../session-title.js";
 import { recoverSessionIdFromStore } from "../session-recovery.js";
 import { effectiveReadRoots, parseJobReadScope, rootsWithin } from "../read-scope.js";
 import { hookGateRefusal, verifyHookInstalled } from "../hooks/install.js";
@@ -135,6 +137,73 @@ export function assertCliResultSuccess(result: CliClientResult, stage: string): 
 
 /** Timeout-only capture. Cancellation takes precedence, including while the
  * asynchronous store scan is in flight. No title sync on failure. */
+/** The raw request and fallback title a command shows for its session. `cwd`
+ * is the print's working directory, which a relative Kimi home resolves against. */
+export type SessionPreview = Pick<SyncKimiSessionTitleOptions, "env" | "cwd" | "promptText" | "title" | "stderr">;
+
+/** A run that did not complete, as its command's failure path sees it. */
+export interface UnfinishedRun {
+  /** The text Kimi recorded as this run's prompt. */
+  readonly submitted: string;
+  readonly store: JobStore;
+  readonly job: JobRecord;
+  /** The print result, when the client returned one before the failure. */
+  readonly settled: CliClientResult | undefined;
+  readonly failure: unknown;
+}
+
+/**
+ * After a run that did not complete: where the session's preview or title is
+ * the prompt the run submitted, put the raw request back. Print announces a
+ * fresh session's id only when its turn ends, so an unannounced session is
+ * found by the prompt its journal opens with. Skipped while the Kimi process
+ * may still own the session, and when print returned no result: it then never
+ * reached a turn that could store the prompt. Display metadata only: the id
+ * is not stored, and this never throws.
+ */
+export async function restoreSessionPreview(preview: SessionPreview, run: UnfinishedRun): Promise<void> {
+  if (teardownUnproven(run.failure)) return;
+  try {
+    const result = run.settled ?? timeoutPartialResult(run.failure);
+    if (result === undefined) return;
+    let sessionId = run.store.getJob(run.job.job_id)?.kimi_session_id ?? result.sessionId;
+    if (!sessionId) {
+      const cwd = preview.cwd ?? run.job.cwd;
+      sessionId = (await recoverSessionIdFromStore({
+        kimiHome: resolveKimiHome(preview.env, cwd), cwd,
+        spawnedAt: result.spawnedAt, settledAt: result.settledAt, promptDigest: digestPrompt(run.submitted),
+        store: run.store, jobId: run.job.job_id,
+      })).sessionId;
+    }
+    await syncKimiSessionTitle({ ...preview, sessionId, ownPrompts: [run.submitted], ownOnly: true });
+  } catch {
+    // The caller reports the run's own failure.
+  }
+}
+
+function timeoutPartialResult(error: unknown): CliClientResult | undefined {
+  const seen = new Set<unknown>();
+  while (error instanceof Error && !seen.has(error)) {
+    seen.add(error);
+    if (error instanceof ResponseTimeoutError && error.partialResult) return error.partialResult;
+    error = error.cause;
+  }
+  return undefined;
+}
+
+function teardownUnproven(error: unknown): boolean {
+  const seen = new Set<unknown>();
+  while (error instanceof Error && !seen.has(error)) {
+    seen.add(error);
+    if (error instanceof RuntimeError && (
+      error.code === "CLI_PROCESS_SETTLEMENT_FAILED" || error.code === "CLI_CANCELLATION_TEARDOWN_FAILED" ||
+      error.details.process_cleanup_unverified === true
+    )) return true;
+    error = error.cause;
+  }
+  return false;
+}
+
 export async function captureTimeoutPartialOutput(
   classified: Error,
   store: JobStore,

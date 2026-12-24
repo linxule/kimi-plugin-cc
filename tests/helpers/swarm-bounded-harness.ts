@@ -14,7 +14,7 @@ const { runSetup } = await import(new URL('../../dist/commands/setup.js', import
 const { runSwarm } = await import(new URL('../../dist/commands/swarm.js', import.meta.url).href) as typeof import('../../runtime/commands/swarm.js');
 const { NATIVE_V2_CERTIFIED } = await import(new URL('../../dist/kimi-engine.js', import.meta.url).href) as typeof import('../../runtime/kimi-engine.js');
 
-const { registerSmokeCandidateReleaseForTests } = await import(new URL('../../dist/kimi-releases.js', import.meta.url).href) as typeof import('../../runtime/kimi-releases.js');
+const { registerSmokeCandidateReleaseForTests, resolveKimiRelease } = await import(new URL('../../dist/kimi-releases.js', import.meta.url).href) as typeof import('../../runtime/kimi-releases.js');
 
 export const BIN = process.env.KIMI_PLUGIN_CC_KIMI_BIN ?? '';
 export const EXPECTED_VERSION = process.env.KIMI_PLUGIN_CC_BOUNDED_SMOKE_VERSION ?? '2.6.2';
@@ -22,6 +22,8 @@ const STOCK_SHA = EXPECTED_VERSION === '2.6.2'
  ? 'f07d4f0d28ba1dd3397cb070aa757f7b7610a51bb15164f1e158fad7809cb36a'
  : process.env.KIMI_PLUGIN_CC_BOUNDED_SMOKE_SHA256 ?? '';
 export const BASE = process.env.KIMI_PLUGIN_CC_BOUNDED_SMOKE_OUTPUT ?? '';
+/** Whether the row whose mechanics the binary under test runs with lists the capability. A candidate reads the row it borrows. */
+export const releaseHas=(capability:string):boolean=>resolveKimiRelease(EXPECTED_VERSION)?.release.capabilities.some(entry=>entry===capability)===true;
 export type RequestInfo = { body: any; worker: string | null; index: number; workerAttempt: number; elapsed: number; root: string; last: any };
 export type Reply = { status?: number; headers?: Record<string,string>; text?: string; tool?: { name:string; args:any; id?:string }; usage?: {prompt_tokens:number;completion_tokens:number;total_tokens:number}; rawEvents?:any[]; delayMs?:number };
 export type LaneContext = {root:string;home:string;workspace:string;data:string;env:NodeJS.ProcessEnv;context:any};
@@ -122,9 +124,10 @@ export async function runLane(options:Options) {
   log({event:'harness-server-cleanup',activeResponses:activeResponses.size});clearInterval(poll);for(const timer of responseTimers)clearTimeout(timer);server.closeAllConnections();await new Promise<void>(r=>server.close(()=>r()));}
  const evidence=await journalEvidence(home);const all=await files(data);const patches=await Promise.all(all.filter(p=>p.endsWith('.patch')).map(async p=>({path:p,text:await readFile(p,'utf8')})));
  const database=await collectDatabase(data);const rawJournals=await readJournals(home);
+ const toolPolicies=await Promise.all((await files(path.join(home,'sessions'))).filter(p=>p.endsWith('/tool-policy/state.json')).map(async p=>JSON.parse(await readFile(p,'utf8'))));
  const implementationFinalHashes=await implementationFingerprints();
  assert.deepEqual(implementationHashes,implementationFinalHashes,'implementation changed during binary control');
- const output={name:options.name,options:{...options,handler:options.handler?'custom':undefined,postSetup:options.postSetup?'custom':undefined,beforeRun:options.beforeRun?'custom':undefined,afterSettle:options.afterSettle?'custom':undefined},binary:BIN,binaryMain,sha256:sha,implementationHashes,implementationFinalHashes,database,rawJournals,elapsedMs:Date.now()-startedAt,settledAt,settledMonoMs,afterSettleReport,requestCount:requests.length,requests,attempts:Object.fromEntries(attempts),rejected,closed,providerErrors,setup,report,error,evidence,snapshots,patches,userStatus:git(['status','--porcelain','--untracked-files=all']),userFiles:await readdir(workspace),dataFiles:all};
+ const output={name:options.name,options:{...options,handler:options.handler?'custom':undefined,postSetup:options.postSetup?'custom':undefined,beforeRun:options.beforeRun?'custom':undefined,afterSettle:options.afterSettle?'custom':undefined},binary:BIN,binaryMain,sha256:sha,implementationHashes,implementationFinalHashes,database,rawJournals,toolPolicies,elapsedMs:Date.now()-startedAt,settledAt,settledMonoMs,afterSettleReport,requestCount:requests.length,requests,attempts:Object.fromEntries(attempts),rejected,closed,providerErrors,setup,report,error,evidence,snapshots,patches,userStatus:git(['status','--porcelain','--untracked-files=all']),userFiles:await readdir(workspace),dataFiles:all};
  await writeFile(path.join(root,'result.json'),JSON.stringify(output,null,2));
  console.log(JSON.stringify({name:options.name,elapsedMs:output.elapsedMs,requests:requests.length,attempts:output.attempts,peak:evidence.peakActiveTurns,workers:evidence.workers.length,error,report:report.slice(0,200),patches:patches.length}));
  assert.equal(rejected,0,'unexpected provider route/auth');assert.equal(providerErrors.length,0,providerErrors.join('\n'));

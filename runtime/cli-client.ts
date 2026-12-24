@@ -1330,9 +1330,16 @@ function buildArgs(opts: CliClientOptions): string[] {
     }
   }
 
-  // -p accepts the prompt as the option value. We pass it as a separate argv
-  // entry so prompts with leading dashes or whitespace are not interpreted as
-  // additional flags.
+  // The prompt is the value of -p in its own argv entry. Since 2.11.0 that
+  // value is optional upstream, so an entry starting with "-" would be parsed
+  // as options (`-C` continues a session this run never scanned).
+  if (opts.prompt.startsWith("-")) {
+    throw new RuntimeError(
+      "CLI_PROMPT_UNBOUND",
+      "Refusing to spawn: a print prompt that starts with \"-\" is not bound to -p.",
+      "cli-client.pre-spawn",
+    );
+  }
   args.push("-p", opts.prompt);
   return args;
 }

@@ -26,6 +26,7 @@ const BASELINE = Object.freeze([
     "modern-ws-control",
     "bounded-swarm",
     "web-json-ready",
+    "taskstop-gates-detach",
 ]);
 const STOCK_29 = Object.freeze([
     "hook-schema",
@@ -35,6 +36,7 @@ const STOCK_29 = Object.freeze([
     "print-cancels-plan",
     "local-environment",
     "bounded-swarm",
+    "taskstop-gates-detach",
 ]);
 const STOCK_291 = Object.freeze([
     ...STOCK_29,
@@ -44,6 +46,8 @@ const STOCK_2100 = Object.freeze([
     ...STOCK_291,
     "hook-config-watch",
 ]);
+/** A timed-out Bash moves to the background whatever the tool policy says (`bashTool.ts`). */
+const STOCK_2110 = Object.freeze(STOCK_2100.filter((capability) => capability !== "taskstop-gates-detach"));
 /** Ascending. Order is visible in error messages and in the exported version arrays. */
 export const KIMI_V2_RELEASES = Object.freeze([
     { version: "2.8.0", commit: "46d9085f", scope: "all", capabilities: BASELINE },
@@ -52,6 +56,8 @@ export const KIMI_V2_RELEASES = Object.freeze([
     { version: "2.9.1", commit: "7216a4ce", scope: "all", capabilities: STOCK_291 },
     { version: "2.10.0", commit: "1597e9c3", scope: "all", capabilities: STOCK_2100 },
     { version: "2.10.1", commit: "a0315bca", scope: "all", capabilities: STOCK_2100 },
+    { version: "2.10.2", commit: "817e5b32", scope: "all", capabilities: STOCK_2100 },
+    { version: "2.11.0", commit: "5ee2c92e", scope: "all", capabilities: STOCK_2110 },
 ]);
 /**
  * Mechanics an uncertified release borrows from its row: the stricter local-context checks and fresh-print

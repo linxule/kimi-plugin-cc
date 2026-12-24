@@ -727,6 +727,62 @@ describe("native-v2 preview shows the raw task text", () => {
       expect((await repair(undefined, [])).state.lastPrompt).toBe(raw);
     });
   });
+
+  describe("after a run that did not complete (ownOnly)", () => {
+    const title = "Kimi Ask: Where are sessions stored?";
+    async function restore(state: Record<string, unknown>, ownPrompts: readonly string[] = [submitted]) {
+      const home = await createTestPluginDataRoot("kimi-v2-restore-preview");
+      const id = "session_restore_preview";
+      try {
+        const p = await seedKimiSession(home, id, { id, version: 2, ...state });
+        const before = await readFile(p, "utf8");
+        const result = await syncKimiSessionTitle({ env: { KIMI_CODE_HOME: home }, sessionId: id,
+          title, promptText: raw, ownPrompts, ownOnly: true });
+        const after = await readFile(p, "utf8");
+        const announced = (await readdir(path.join(home, "sessions"))).includes(".index-dirty");
+        return { result, before, after, announced, state: JSON.parse(after) as Record<string, unknown> };
+      } finally { await cleanupTestPath(home); }
+    }
+
+    // Kimi 2.11.0 print stores the redacted prompt as lastPrompt and, for an
+    // untitled session, its first 200 characters as a replaceable title.
+    test.each([
+      ["a short prompt", submitted],
+      ["a prompt longer than the 200-character title", `${submitted}\n${"More detail on the question. ".repeat(20)}`],
+    ])("puts the raw request back where print stored %s", async (_label, prompt) => {
+      const stored = promptMetadataText(prompt)!;
+      const { result, announced, state } = await restore(
+        { title: stored.slice(0, 200), titleKind: "replaceable", lastPrompt: stored }, [prompt]);
+      expect(result).toBe("preview-replaced");
+      expect(state).toMatchObject({ lastPrompt: raw, title, titleKind: "replaceable", isCustomTitle: false });
+      expect(announced).toBe(true);
+    });
+
+    test("a resumed session keeps the title it already had", async () => {
+      const { state } = await restore({ title: "Kimi Ask: an earlier request", titleKind: "replaceable", lastPrompt: kimiStored });
+      expect(state).toMatchObject({ lastPrompt: raw, title: "Kimi Ask: an earlier request" });
+    });
+
+    test.each([
+      ["custom", { titleKind: "custom" }],
+      ["generated", { titleKind: "generated" }],
+    ])("a %s title stays even when it reads like the prompt", async (_label, kind) => {
+      const { state } = await restore({ title: kimiStored.slice(0, 200), ...kind, lastPrompt: kimiStored });
+      expect(state).toMatchObject({ lastPrompt: raw, title: kimiStored.slice(0, 200), ...kind });
+    });
+
+    test.each([
+      ["a session whose turn never started", { title: "New Session" }],
+      ["a blank preview and title", { title: " ", lastPrompt: "" }],
+      ["text from a later native turn", { title: "Something else", titleKind: "replaceable", lastPrompt: "A later native prompt" }],
+      ["a preview this run already restored", { title, titleKind: "replaceable", lastPrompt: raw }],
+    ])("leaves %s byte-identical and unannounced", async (_label, state) => {
+      const { result, before, after, announced } = await restore(state);
+      expect(result).toBe("unchanged");
+      expect(after).toBe(before);
+      expect(announced).toBe(false);
+    });
+  });
 });
 
 describe("prompt metadata redaction", () => {

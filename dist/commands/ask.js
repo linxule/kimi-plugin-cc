@@ -17,7 +17,7 @@ import { assertScopeSupported, effectiveReadRoots, parseJobReadScope, resolveRea
 import { readArtifact, renderManagedJobOutput, writeArtifact } from "../render.js";
 import { classifyManagedCommandFailure } from "../kimi-errors.js";
 import { startBackgroundJob } from "../background-spawn.js";
-import { warnInheritedBudget, captureTimeoutPartialOutput, assertCliResultSuccess, reassembleProseFromRecords, warnIfSessionIdMissing, warnHookEscapes, resolveResumeSession, assertNetworkResumeConfined, resumeBudget, hookRefusal } from "./cli-helpers.js";
+import { warnInheritedBudget, captureTimeoutPartialOutput, assertCliResultSuccess, reassembleProseFromRecords, warnIfSessionIdMissing, warnHookEscapes, resolveResumeSession, assertNetworkResumeConfined, resumeBudget, hookRefusal, restoreSessionPreview } from "./cli-helpers.js";
 import { buildKimiSessionTitle, syncKimiSessionTitle } from "../session-title.js";
 import { appendSessionReferences, resolveSessionReferences, stripSessionReferences, withReferenceReadRoots } from "../session-references.js";
 import { shorten } from "../util.js";
@@ -152,6 +152,14 @@ export async function executeAskJob(jobId, prompt, context, options) {
     const askConfig = getManagedCommandConfig("ask");
     const cancel = askConfig.cancellation;
     let handlers;
+    let settled;
+    const preview = {
+        env: context.env,
+        cwd: job.cwd,
+        promptText: askPromptSubject(prompt),
+        title: buildKimiSessionTitle("ask", askPromptSubject(prompt)),
+        stderr: context.stderr,
+    };
     try {
         // Re-verify in the worker so a background job cannot outlive or bypass
         // enforcement drift between the user invocation and the actual Kimi spawn.
@@ -193,6 +201,7 @@ export async function executeAskJob(jobId, prompt, context, options) {
             onSpawn: async (pid) => { await recordKimiSpawnIdentity(store, job.job_id, pid); },
             signal: handlers.signal,
         }, job.budget_ms ?? KIMI_ASK_PROMPT_TIMEOUT_MS, "ask.prompt");
+        settled = result;
         store.updateRunningJob(job.job_id, observedExecutionFields(result));
         if (handlers.cancelling) {
             throw new RuntimeError(cancel.errorCodes.cancelled, cancel.cancelMessages.afterPrompt, "ask.runtime");
@@ -208,14 +217,7 @@ export async function executeAskJob(jobId, prompt, context, options) {
             // Never persist an empty ID because NULL represents a missing session ID.
             store.updateRunningJob(job.job_id, { kimi_session_id_source: "announced", kimi_session_id: result.sessionId });
         }
-        await syncKimiSessionTitle({
-            promptText: askPromptSubject(prompt),
-            env: context.env,
-            cwd: job.cwd,
-            sessionId: result.sessionId ?? job.kimi_session_id,
-            title: buildKimiSessionTitle("ask", askPromptSubject(prompt)),
-            stderr: context.stderr,
-        });
+        await syncKimiSessionTitle({ ...preview, sessionId: result.sessionId ?? job.kimi_session_id });
         // For ask, missing session id breaks both -r (latest-resume) and
         // explicit --resume <id>. Warn loudly so the user notices before
         // they try to continue the conversation.
@@ -239,6 +241,7 @@ export async function executeAskJob(jobId, prompt, context, options) {
         const classified = error instanceof RuntimeError && error.stage === "ask.hook-check" ? error
             : classifyManagedCommandFailure(error, "ask", job.job_id, { background: job.background, budgetMs: job.budget_ms ?? KIMI_ASK_PROMPT_TIMEOUT_MS });
         const partialOutput = await captureTimeoutPartialOutput(classified, store, job, context.env, handlers?.signal);
+        await restoreSessionPreview(preview, { submitted: prompt, store, job, settled, failure: error });
         if (handlers?.cancelling) {
             const cancelledError = new RuntimeError(cancel.errorCodes.cancelled, cancel.cancelMessages.default, "ask.runtime", error instanceof Error ? { cause: error } : undefined);
             return await markJobCancelled(store, paths, job, cancel.cancelledSummary, cancelledError, { phase: "cancelled" });

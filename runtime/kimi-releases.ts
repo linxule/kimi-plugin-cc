@@ -58,7 +58,13 @@ export type KimiReleaseCapability =
    * executor's parse stage, before the PreToolUse hook, with upstream's
    * invalid-arguments text (`llm/tool-arguments.ts`, `tool/args.ts`).
    */
-  | "parse-rejects-invalid-arguments";
+  | "parse-rejects-invalid-arguments"
+  /**
+   * Bash moves to the background, explicitly or at its foreground timeout,
+   * only while `TaskStop` is active (`bashTool.ts` `allowBackground`). On these
+   * rows a parallel swarm disables `TaskStop` in session tool policy.
+   */
+  | "taskstop-gates-detach";
 
 export interface KimiRelease {
   readonly version: string;
@@ -77,6 +83,7 @@ const BASELINE: readonly KimiReleaseCapability[] = Object.freeze([
   "modern-ws-control",
   "bounded-swarm",
   "web-json-ready",
+  "taskstop-gates-detach",
 ]);
 
 const STOCK_29: readonly KimiReleaseCapability[] = Object.freeze([
@@ -87,6 +94,7 @@ const STOCK_29: readonly KimiReleaseCapability[] = Object.freeze([
   "print-cancels-plan",
   "local-environment",
   "bounded-swarm",
+  "taskstop-gates-detach",
 ]);
 
 const STOCK_291: readonly KimiReleaseCapability[] = Object.freeze([
@@ -99,6 +107,11 @@ const STOCK_2100: readonly KimiReleaseCapability[] = Object.freeze([
   "hook-config-watch",
 ]);
 
+/** A timed-out Bash moves to the background whatever the tool policy says (`bashTool.ts`). */
+const STOCK_2110: readonly KimiReleaseCapability[] = Object.freeze(
+  STOCK_2100.filter((capability) => capability !== "taskstop-gates-detach"),
+);
+
 /** Ascending. Order is visible in error messages and in the exported version arrays. */
 export const KIMI_V2_RELEASES: readonly KimiRelease[] = Object.freeze([
   { version: "2.8.0", commit: "46d9085f", scope: "all", capabilities: BASELINE },
@@ -107,6 +120,8 @@ export const KIMI_V2_RELEASES: readonly KimiRelease[] = Object.freeze([
   { version: "2.9.1", commit: "7216a4ce", scope: "all", capabilities: STOCK_291 },
   { version: "2.10.0", commit: "1597e9c3", scope: "all", capabilities: STOCK_2100 },
   { version: "2.10.1", commit: "a0315bca", scope: "all", capabilities: STOCK_2100 },
+  { version: "2.10.2", commit: "817e5b32", scope: "all", capabilities: STOCK_2100 },
+  { version: "2.11.0", commit: "5ee2c92e", scope: "all", capabilities: STOCK_2110 },
 ] satisfies KimiRelease[]);
 
 /** Which row's engine mechanics apply to a version, and whether that version is the row itself. */

@@ -2,6 +2,16 @@
 
 Release notes for notable plugin changes. Published tags and GitHub Releases never change.
 
+## 3.1.10 — 2026-12-24
+
+- Certify stock [Kimi Code 2.10.2](docs/upstream-2.10.2-certification.md) and [2.11.0](docs/upstream-2.11.0-certification.md) for all seven operations. Explicit `setup --install-kimi` selects 2.11.0. Existing pins do not change automatically.
+- On 2.11.0 a parallel swarm no longer changes the session's tool policy. A worker's command that outlasts its foreground timeout keeps running in the background, as Kimi is configured to do, and the worker keeps its place in `--max-concurrency` until the command ends. Earlier releases are unchanged.
+- On 2.11.0 Kimi stores the prompt it was given as a session's preview and title when a turn starts. A run that fails, times out or is cancelled now shows your request there, as a completed run already did. It replaces only that run's own prompt.
+- A session is no longer found by its opening prompt while another job in the same repository, running the same prompt at the same time, has not recorded its own. This applies to the display fix above and to session recovery after a timeout.
+- A print prompt that starts with `-` is refused before spawn (`CLI_PROMPT_UNBOUND`), because 2.11.0 would parse it as options. No plugin command builds one.
+
+After upgrading the plugin, run `setup` once to refresh the bundled hook. This does not upgrade the CLI.
+
 ## 3.1.9 — 2026-12-18
 
 - Certify stock [Kimi Code 2.10.1](docs/upstream-2.10.1-certification.md) for all seven operations. Explicit `setup --install-kimi` selects 2.10.1; existing pins do not change.

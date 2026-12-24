@@ -16,7 +16,7 @@ import { ensurePluginPaths, resolvePluginPaths } from "../paths.js";
 import { parseRescueArgs } from "../parsing.js";
 import { readArtifact, renderManagedJobOutput, writeArtifact } from "../render.js";
 import { startBackgroundJob } from "../background-spawn.js";
-import { warnInheritedBudget, captureTimeoutPartialOutput, assertCliResultSuccess, reassembleProseFromRecords, warnIfSessionIdMissing, warnHookEscapes, resolveResumeSession, resumeBudget, hookRefusal } from "./cli-helpers.js";
+import { warnInheritedBudget, captureTimeoutPartialOutput, assertCliResultSuccess, reassembleProseFromRecords, warnIfSessionIdMissing, warnHookEscapes, resolveResumeSession, resumeBudget, hookRefusal, restoreSessionPreview } from "./cli-helpers.js";
 import { buildKimiSessionTitle, syncKimiSessionTitle } from "../session-title.js";
 import { appendSessionReferences, resolveSessionReferences, stripSessionReferences } from "../session-references.js";
 import { shorten } from "../util.js";
@@ -153,6 +153,14 @@ export async function executeRescueJob(jobId, prompt, context, options) {
         }
     }
     const handlers = createCliCancellationHandlers();
+    let settled;
+    const preview = {
+        env: context.env,
+        cwd: job.cwd,
+        promptText: stripRescuePromptPrefix(prompt),
+        title: buildKimiSessionTitle("rescue", stripRescuePromptPrefix(prompt)),
+        stderr: context.stderr,
+    };
     try {
         const executionPlan = executionPlanFromPersisted(job);
         // Re-validate resume lineage from the store before spawning: a detached
@@ -187,6 +195,7 @@ export async function executeRescueJob(jobId, prompt, context, options) {
             onSpawn: async (pid) => { await recordKimiSpawnIdentity(store, job.job_id, pid); },
             signal: handlers.signal,
         }, job.budget_ms ?? KIMI_RESCUE_PROMPT_TIMEOUT_MS, "rescue.prompt");
+        settled = result;
         store.updateRunningJob(job.job_id, observedExecutionFields(result));
         if (handlers.cancelling) {
             throw new RuntimeError(cancel.errorCodes.cancelled, cancel.cancelMessages.afterPrompt, "rescue.runtime");
@@ -198,14 +207,7 @@ export async function executeRescueJob(jobId, prompt, context, options) {
             // Never persist an empty ID because NULL represents a missing session ID.
             store.updateRunningJob(job.job_id, { kimi_session_id_source: "announced", kimi_session_id: result.sessionId });
         }
-        await syncKimiSessionTitle({
-            promptText: stripRescuePromptPrefix(prompt),
-            env: context.env,
-            cwd: job.cwd,
-            sessionId: result.sessionId ?? job.kimi_session_id,
-            title: buildKimiSessionTitle("rescue", stripRescuePromptPrefix(prompt)),
-            stderr: context.stderr,
-        });
+        await syncKimiSessionTitle({ ...preview, sessionId: result.sessionId ?? job.kimi_session_id });
         if (job.kimi_session_id === null) {
             warnIfSessionIdMissing(result, "rescue", job.job_id, context.stderr);
         }
@@ -248,6 +250,7 @@ export async function executeRescueJob(jobId, prompt, context, options) {
             budgetMs: job.budget_ms ?? KIMI_RESCUE_PROMPT_TIMEOUT_MS,
         });
         const partialOutput = await captureTimeoutPartialOutput(classified, store, job, context.env, handlers.signal);
+        await restoreSessionPreview(preview, { submitted: prompt, store, job, settled, failure: error });
         if (handlers.cancelling) {
             const cancelledError = new RuntimeError(cancel.errorCodes.cancelled, cancel.cancelMessages.default, "rescue.runtime", error instanceof Error ? { cause: error } : undefined);
             return await markJobCancelled(store, paths, job, cancel.cancelledSummary, cancelledError, { phase: "cancelled" });

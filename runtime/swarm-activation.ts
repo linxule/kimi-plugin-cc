@@ -438,7 +438,9 @@ async function prepareAcpSession(options: SwarmActivationOptions, code: FailureC
   }
   const identity = { sessionId, workspaceId: relative[0]! };
   await requireSwarmJournal(prepared.kimiHome, identity, "enter", options.signal, code, true);
-  await installBoundedSwarmToolPolicy(prepared.kimiHome, identity, options.signal);
+  if (kimiCertifiedReleaseHas(options.executionPlan.kimiVersion, "taskstop-gates-detach")) {
+    await installBoundedSwarmToolPolicy(prepared.kimiHome, identity, options.signal);
+  }
   options.onRecoveryEvent?.({ kind: "prepared-session", ...identity });
   return identity;
 }

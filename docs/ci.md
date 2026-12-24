@@ -36,7 +36,7 @@ The suite checks:
 - an ask that runs with every experimental feature switched on in config and environment, with every non-read tool call denied and no tower state left behind
 - default plan mode cancelled by print on `print-cancels-plan` releases and refused before spawn elsewhere
 - a fresh ask that opens an earlier job's session log through `--reference-session` and answers from it
-- `WaitFor` passing the hook under `ask`, `rescue` (a real wait on a background test run, which needs `bun` on the child's PATH) and `pursue`, each with a recording hook and a same-run managed denial
+- the task-waiting tool (`WaitFor` through `2.10.2`, `TaskOutput` with a timeout from `2.11.0`) passing the hook under `ask`, `rescue` (a real wait on a background test run, which needs `bun` on the child's PATH) and `pursue`, each with a recording hook and a same-run managed denial
 - native-v2 provenance, resume, and plan-tainted journal refusal
 - deterministic loopback Write attempts for native-v2 resume and goal continuation, with exact call IDs and objective-digest store recovery; these two lanes require no real credentials
 - managed denials correlated with write attempts across goal-mode continuation turns
@@ -69,6 +69,8 @@ After choosing an authorized authentication route, run from the plugin repositor
 ```sh
 bun run smoke:real
 ```
+
+On Kimi Code `2.11.0` and later, run it from a checkout outside any synced folder (iCloud Drive, Dropbox, OneDrive). The harness keeps its temporary Kimi homes under the checkout. Kimi `2.11.0` identifies a journal by its change time, and a sync client changes that time after a write. Kimi then reports `write guard declined` and `was updated by another client`, and the swarm lanes fail. A clone of the same commit elsewhere on disk is enough.
 
 The default route seeds your local Kimi home as described above. It consumes subscription quota; it is not a free or credential-free test.
 

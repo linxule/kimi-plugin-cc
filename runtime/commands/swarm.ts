@@ -48,7 +48,7 @@ import { parseJobReadScope, resolveReadScope, serializeReadScope, type ReadScope
 import { readArtifact, renderManagedJobOutput, writeArtifact } from "../render.js";
 import type { CommandContext } from "../types.js";
 import { hookGateRefusal, verifyHookInstalled } from "../hooks/install.js";
-import { assertCliResultSuccess, reassembleProseFromRecords, warnIfSessionIdMissing, warnHookEscapes } from "./cli-helpers.js";
+import { assertCliResultSuccess, reassembleProseFromRecords, warnIfSessionIdMissing, warnHookEscapes, restoreSessionPreview, type SessionPreview, type UnfinishedRun } from "./cli-helpers.js";
 import { buildKimiSessionTitle, syncKimiSessionTitle } from "../session-title.js";
 import { appendSessionReferences, resolveSessionReferences, withReferenceReadRoots } from "../session-references.js";
 import { usesBoundedSwarmPolicy } from "../swarm-policy.js";
@@ -625,6 +625,14 @@ async function executeSwarmJob(
   let finalText: string | undefined;
   let recovery: SwarmRecoveryRecord | undefined;
   const commandLabel: "swarm" | "swarm-write" = writeMode ? "swarm-write" : "swarm";
+  let settled: UnfinishedRun["settled"];
+  const preview: SessionPreview = {
+    env: context.env,
+    cwd: executionCwd ?? writeMode?.spawnCwd ?? job.cwd,
+    promptText: objective,
+    title: buildKimiSessionTitle(commandLabel, objective),
+    stderr: context.stderr,
+  };
   const recoveryCleanupTimeoutMs = 2_000;
   const cleanupSignal = (timeoutMs: number) => AbortSignal.any([
     handlers.signal,
@@ -793,6 +801,7 @@ async function executeSwarmJob(
       promptBudgetMs,
       "swarm.prompt",
     );
+    settled = result;
 
     if (recovery) recordRecoveryEvent(store, recovery, { kind: "print-exit" });
     store.updateRunningJob(job.job_id, observedExecutionFields(result));
@@ -834,14 +843,7 @@ async function executeSwarmJob(
     ) {
       store.updateRunningJob(job.job_id, { kimi_session_id_source: "announced", kimi_session_id: result.sessionId });
     }
-    await syncKimiSessionTitle({
-      promptText: objective,
-      env: context.env,
-      cwd: job.cwd,
-      sessionId: result.sessionId ?? job.kimi_session_id,
-      title: buildKimiSessionTitle(commandLabel, objective),
-      stderr: context.stderr,
-    });
+    await syncKimiSessionTitle({ ...preview, sessionId: result.sessionId ?? job.kimi_session_id });
     warnIfSessionIdMissing(result, "swarm", job.job_id, context.stderr);
 
     if (writeMode) {
@@ -962,6 +964,9 @@ async function executeSwarmJob(
           }
         : {}),
     };
+    if (!processCleanupUnverified) {
+      await restoreSessionPreview(preview, { submitted: prompt, store, job, settled, failure: error });
+    }
     if (handlers.cancelling) {
       const cancellationCause = classifyManagedCommandFailure(error, writeMode ? "rescue" : "review", job.job_id, {
         preserveStage: true,

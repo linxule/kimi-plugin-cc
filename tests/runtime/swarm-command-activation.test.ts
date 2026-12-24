@@ -167,6 +167,8 @@ async function runSwarmFault(
   let deactivations = 0;
   const bindings = {
     RuntimeError,
+    buildKimiSessionTitle: () => "unused",
+    restoreSessionPreview: async () => {},
     parseJobReadScope,
     recordRecoveryEvent,
     finishRecoveryRecord: options.finalizeFailure ? () => { throw new Error("journal finalization failed"); } : finishRecoveryRecord,
