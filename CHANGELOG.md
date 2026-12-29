@@ -2,6 +2,13 @@
 
 Release notes for notable plugin changes. Published tags and GitHub Releases never change.
 
+## 3.1.12 — 2026-12-29
+
+- Certify stock [Kimi Code 2.11.1](docs/upstream-2.11.1-certification.md) for all seven operations. Run `scripts/companion.sh setup --install-kimi` to install 2.11.1. Updating the plugin alone leaves your existing CLI pin in place.
+- Reject attached session selectors such as `-S<id>` in `KIMI_PLUGIN_CC_KIMI_PREFIX_ARGS`. A custom launcher could otherwise resume a different session from the one the plugin checked. Prompt sources and worktree selection also belong to the plugin, not the launcher.
+
+After upgrading the plugin, run `scripts/companion.sh setup` once from the plugin directory to refresh the bundled hook.
+
 ## 3.1.11 — 2026-12-24
 
 - `rescue`, `pursue` and `swarm-write` can now stop a background shell command they started, with Kimi's `TaskStop` tool. The hook allows the call only for a Bash task id and denies it for every other task, so a swarm coordinator still cannot stop its workers. Read-only modes still deny `TaskStop`. [The rescue allowlist](docs/safety.md#the-rescue-allowlist) has the rule.

@@ -122,6 +122,7 @@ export const KIMI_V2_RELEASES: readonly KimiRelease[] = Object.freeze([
   { version: "2.10.1", commit: "a0315bca", scope: "all", capabilities: STOCK_2100 },
   { version: "2.10.2", commit: "817e5b32", scope: "all", capabilities: STOCK_2100 },
   { version: "2.11.0", commit: "5ee2c92e", scope: "all", capabilities: STOCK_2110 },
+  { version: "2.11.1", commit: "bb7aaadb", scope: "all", capabilities: STOCK_2110 },
 ] satisfies KimiRelease[]);
 
 /** Which row's engine mechanics apply to a version, and whether that version is the row itself. */

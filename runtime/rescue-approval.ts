@@ -267,8 +267,8 @@ export async function evaluateRescueHookRequest(
 
 /**
  * kimi-code names a task after the tool call that owns it: the tool's name in
- * lower case, a hyphen and eight base-36 characters (`generateTaskId(call.name)`,
- * 2.8.0 to 2.11.0). Only a Bash call's task matches.
+ * lower case, a hyphen and eight base-36 characters (`generateTaskId(call.name)`).
+ * Only a Bash call's task matches.
  */
 const BASH_TASK_ID = /^bash-[0-9a-z]{8}$/;
 

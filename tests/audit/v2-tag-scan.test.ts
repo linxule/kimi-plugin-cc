@@ -34,6 +34,7 @@ import stock2100Pins from "./pins-2.10.0.json" with { type: "json" };
 import stock2101Pins from "./pins-2.10.1.json" with { type: "json" };
 import stock2102Pins from "./pins-2.10.2.json" with { type: "json" };
 import stock2110Pins from "./pins-2.11.0.json" with { type: "json" };
+import stock2111Pins from "./pins-2.11.1.json" with { type: "json" };
 import stock291Pins from "./pins-2.9.1.json" with { type: "json" };
 import { KIMI_V2_RELEASES, kimiVersionsWith } from "../../runtime/kimi-releases.js";
 import { PLAN_PAIR_BOOKKEEPING } from "../../runtime/native-v2-preflight.js";
@@ -229,6 +230,7 @@ const HASHES_2_8_0: Record<string, string> = {
 };
 
 const PINNED_HASHES: Record<string, Record<string, string>> = {
+  "2.11.1": stock2111Pins,
   "2.11.0": stock2110Pins,
   "2.10.1": stock2101Pins,
   "2.10.2": stock2102Pins,
@@ -1875,7 +1877,7 @@ function sliceBetween(source: string, start: string, end: string): string {
 
 // SHA-256 of each audited `taskWaitTool.ts` for certified rows (>= 2.8.0 floor).
 const WAIT_FOR_TOOL_SOURCES: Readonly<Record<string, readonly string[]>> = {
-  "c7e1fb050b9a399a4e621b830538e668c818e727ae4293a0856b107e446aca1e": ["2.11.0"],
+  "c7e1fb050b9a399a4e621b830538e668c818e727ae4293a0856b107e446aca1e": ["2.11.0", "2.11.1"],
   "135a515a2ca081083cf070478d401e16f8e92c6a6c66d6564a7ca95d1a3634f8": ["2.10.1", "2.10.2"],
   "fe8f52c55eb080e9e9b4cef218c527c4199da58d099148b9daba1832db0e3cca": ["2.9.0", "2.9.1", "2.10.0"],
   "2b6c62a2fc611c6bf27f998d76d3de98f072dde83e91e1fb4ea09fd9aa42dc35": ["2.8.0", "2.8.1"],
@@ -1883,12 +1885,12 @@ const WAIT_FOR_TOOL_SOURCES: Readonly<Record<string, readonly string[]>> = {
 
 // SHA-256 of each audited `taskStopTool.ts` and `task-stop.ts` for certified rows (>= 2.8.0 floor).
 const TASK_STOP_TOOL_SOURCES: Readonly<Record<string, readonly string[]>> = {
-  "42e8d629a71a81139c6d6f447e16554ea549e14c6a452456c8aed4a36b3fd38a": ["2.11.0"],
+  "42e8d629a71a81139c6d6f447e16554ea549e14c6a452456c8aed4a36b3fd38a": ["2.11.0", "2.11.1"],
   "6dee37c59c38c84554cbc673907402ca32fefe21b6ea477e7d7a09c5fff921b4": ["2.10.1", "2.10.2"],
   "2b0ea33daa6c7ebb28ecf756332ab2852351a69a7f9d862c37bd571e5f56b039": ["2.8.0", "2.8.1", "2.9.0", "2.9.1", "2.10.0"],
 };
 const TASK_STOP_SCHEMA_SOURCES: Readonly<Record<string, readonly string[]>> = {
-  "621f5f83db86d1b0d5e564fae25bd3f8cd1941cc4dc46f8d221938d4dd4b4f0f": ["2.11.0"],
+  "621f5f83db86d1b0d5e564fae25bd3f8cd1941cc4dc46f8d221938d4dd4b4f0f": ["2.11.0", "2.11.1"],
   "55eaf18ab5a01c08dff1a1bb0bdb1890471601939e40adb0f4e4935e0979d672": ["2.8.0", "2.8.1", "2.9.0", "2.9.1", "2.10.0", "2.10.1", "2.10.2"],
 };
 

@@ -326,7 +326,8 @@ var KIMI_V2_RELEASES = Object.freeze([
   { version: "2.10.0", commit: "1597e9c3", scope: "all", capabilities: STOCK_2100 },
   { version: "2.10.1", commit: "a0315bca", scope: "all", capabilities: STOCK_2100 },
   { version: "2.10.2", commit: "817e5b32", scope: "all", capabilities: STOCK_2100 },
-  { version: "2.11.0", commit: "5ee2c92e", scope: "all", capabilities: STOCK_2110 }
+  { version: "2.11.0", commit: "5ee2c92e", scope: "all", capabilities: STOCK_2110 },
+  { version: "2.11.1", commit: "bb7aaadb", scope: "all", capabilities: STOCK_2110 }
 ]);
 var BORROWABLE_CAPABILITIES = new Set([
   "local-environment",

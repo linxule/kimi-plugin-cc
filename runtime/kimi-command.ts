@@ -174,20 +174,21 @@ const RESERVED_PREFIX_FLAGS = new Set([
   // the cwd without any plugin-chosen resumeSessionId, so no journal scan runs.
   "-r", "--resume", "-S", "--session", "-c", "-C", "--continue",
   // Prompt / output.
-  "-p", "--prompt", "--output-format",
+  "-p", "--prompt", "--stdin", "--file", "--output-format",
   // Permission / plan mode.
   "--plan", "--auto", "-y", "--yolo", "--yes", "--auto-approve", "--manual",
   // Model / profile / roots.
   "-m", "--model", "--skills-dir", "--agent", "--agent-file", "--add-dir",
-  "--environment", "--environment-cwd",
+  "--environment", "--environment-cwd", "-w", "--worktree", "--worktree-base",
   // Terminal informational flags (would replace the run with a banner).
   "-V", "--version", "-h", "--help",
 ]);
 
 export function assertPrefixArgsSafe(prefixArgs: readonly string[], raw?: string): void {
   for (const token of prefixArgs) {
-    // Compare the flag name only, so `--session=x` is caught as well as `-S x`.
-    const flag = token.startsWith("-") ? token.split("=", 1)[0] : token;
+    // Kimi accepts both --session=id and -Sid. Its session option takes
+    // precedence over the -r id that the plugin actually checked.
+    const flag = token.startsWith("--") ? token.split("=", 1)[0] : token.slice(0, 2);
     if (RESERVED_PREFIX_FLAGS.has(flag)) {
       throw new RuntimeError(
         "INVALID_ENV",

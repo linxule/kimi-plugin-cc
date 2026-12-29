@@ -244,6 +244,25 @@ describe("runCliPrompt", () => {
     }
   });
 
+  test("refuses an attached session selector in the launch prefix before spawn", async () => {
+    const root = await createTestPluginDataRoot("cli-client-attached-session");
+    const spawnSpy = spyOn(childProcess, "spawn");
+    try {
+      const opts = mockOptions({ cwd: root, records: [] });
+      const prefixArgs = [...opts.prefixArgs, "-Sother_session"];
+      await expect(runCliPrompt({
+        ...opts, prefixArgs, resumeSessionId: "checked_session",
+        executionPlan: testExecutionPlan(opts.command, prefixArgs),
+      })).rejects.toMatchObject({
+        code: "INVALID_ENV", details: { reserved_flag: "-S" },
+      });
+      expect(spawnSpy).not.toHaveBeenCalled();
+    } finally {
+      spawnSpy.mockRestore();
+      await cleanupTestPath(root);
+    }
+  });
+
   test("refuses a prompt that kimi would parse as options, before spawning", async () => {
     const root = await createTestPluginDataRoot("cli-client-dash-prompt");
     const spawnSpy = spyOn(childProcess, "spawn");
@@ -347,7 +366,7 @@ describe("runCliPrompt", () => {
       await writeFile(path.join(agentDir, "wire.jsonl"), `${JSON.stringify({ type: "environment.set_binding", environmentId: "local", cwd: root })}\n`);
       await writeFile(path.join(agentDir, "..", "..", "state.json"), JSON.stringify({ id: sessionId, cwd: root, environmentCwd: root }));
       options.resumeSessionId = sessionId;
-      for (const candidate of ["2.8.0", "2.8.1", "2.9.0", "2.9.1", "2.10.0", "2.10.1", "2.10.2", "2.11.0"]) {
+      for (const candidate of ["2.8.0", "2.8.1", "2.9.0", "2.9.1", "2.10.0", "2.10.1", "2.10.2", "2.11.0", "2.11.1"]) {
         options.env.KIMI_PLUGIN_CC_SMOKE_V2_CANDIDATE = candidate;
         await runCliPrompt(options);
         expect(capturedArgs).toEqual([
@@ -2471,7 +2490,7 @@ describe("runCliPromptWithBudget", () => {
   });
 });
 
-test.each(["2.10.0", "2.10.1", "2.10.2", "2.11.0"])("managed %s children ignore ambient config watching without changing the host", (kimiVersion) => {
+test.each(["2.10.0", "2.10.1", "2.10.2", "2.11.0", "2.11.1"])("managed %s children ignore ambient config watching without changing the host", (kimiVersion) => {
   const env = { KIMI_CODE_WATCH: "1" };
   const child = buildKimiCliEnvironment({
     cwd: process.cwd(), env,
