@@ -1,7 +1,7 @@
 {
   "name": "kimi",
   "version": "3.1.13",
-  "description": "Universal Kimi Code connector for Codex: 4-tool MCP (kimi_read, kimi_write, kimi_job, kimi_setup), progressive kimi skill, and canonical PreToolUse safety hook.",
+  "description": "Retired. Universal Kimi Code connector for Codex: 4-tool MCP (kimi_read, kimi_write, kimi_job, kimi_setup), progressive kimi skill, and canonical PreToolUse safety hook.",
   "author": {
     "name": "linxule"
   },
@@ -22,8 +22,8 @@
   "mcpServers": "./.mcp.json",
   "interface": {
     "displayName": "Kimi",
-    "shortDescription": "Ask, review, challenge, and build with Kimi",
-    "longDescription": "Kimi Code workflows for Codex: read-only questions, diff reviews, adversarial challenges, parallel swarms, bounded workspace fixes, autonomous goals, and worktree patches through the 4-tool MCP server and progressive $kimi skill.",
+    "shortDescription": "Retired · See the native migration guide",
+    "longDescription": "Retired. Last certified with Kimi Code 2.12.0. See the repository for the native migration guide. Kimi Code workflows for Codex: read-only questions, diff reviews, adversarial challenges, parallel swarms, bounded workspace fixes, autonomous goals, and worktree patches through the 4-tool MCP server and progressive $kimi skill.",
     "developerName": "linxule",
     "category": "Developer Tools",
     "capabilities": [

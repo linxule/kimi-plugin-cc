@@ -3,7 +3,7 @@
   "name": "kimi",
   "displayName": "Kimi",
   "version": "3.1.13",
-  "description": "Delegate read-only repository questions, diff reviews, adversarial challenges, bounded workspace fixes, autonomous goals, and parallel swarms to the local Kimi Code CLI via MCP and skills.",
+  "description": "Retired. Last certified with Kimi Code 2.12.0. See the repository for the native migration guide.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "Ask Kimi to review my current uncommitted diff for bugs and regressions",

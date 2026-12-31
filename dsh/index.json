@@ -5,8 +5,8 @@
     "zh": "Kimi 用于 DeepSeek Harness"
   },
   "description": {
-    "en": "Universal Kimi Code MCP server and skill bundle for DeepSeek Harness.",
-    "zh": "面向 DeepSeek Harness 的通用 Kimi Code MCP 服务与技能包。"
+    "en": "Retired. Last certified with Kimi Code 2.12.0. See the repository for the native migration guide.",
+    "zh": "已停止维护。最后认证版本为 Kimi Code 2.12.0。请参阅仓库中的原生迁移指南。"
   },
   "metadata": {
     "categories": {
@@ -26,8 +26,8 @@
         "zh": "Kimi 用于 Claude Code、Codex、Antigravity 和 DeepSeek Harness"
       },
       "description": {
-        "en": "4-tool Kimi Code MCP server (kimi_read, kimi_write, kimi_job, kimi_setup), progressive kimi skill, and canonical PreToolUse safety hook.",
-        "zh": "四工具 Kimi Code MCP 服务（kimi_read、kimi_write、kimi_job、kimi_setup）、渐进式 kimi 技能与统一 PreToolUse 安全钩子。"
+        "en": "Retired. 4-tool Kimi Code MCP server (kimi_read, kimi_write, kimi_job, kimi_setup), progressive kimi skill, and canonical PreToolUse safety hook.",
+        "zh": "已停止维护。四工具 Kimi Code MCP 服务（kimi_read、kimi_write、kimi_job、kimi_setup）、渐进式 kimi 技能与统一 PreToolUse 安全钩子。"
       },
       "author": "Xule Lin",
       "homepage": "https://github.com/linxule/kimi-plugin-cc#readme",

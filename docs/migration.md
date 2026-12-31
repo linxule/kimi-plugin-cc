@@ -1,12 +1,14 @@
 # Compatibility and upgrades
 
+> **Archived plugin documentation.** For the official skill, native workflows and hook removal, see [Migrating to native Kimi Code](native-kimi.md). The last release was [v3.1.13](https://github.com/linxule/kimi-plugin-cc/releases/tag/v3.1.13).
+
 Plugin 3.1.0 certifies exact Kimi Code CLI `2.8.0` for all 7 model operations: `ask`, `review`, `challenge`, `rescue`, `pursue`, `swarm`, and `swarm-write`. It introduces a rolling compatibility window starting at `2.8.0`. You can review the test evidence in [the 2.8.0 certification record](upstream-2.8.0-certification.md).
 
 Unlisted plain `2.y.z` releases above `2.8.0` run read-only operations (`ask`, `review`, and `challenge`) with a warning and borrow only `--environment local`. The plugin refuses write and swarm operations, `--network`, pre-release or build suffixes, and other major versions before spawn (`KIMI_CAPABILITY_NOT_CERTIFIED`). Setting `KIMI_PLUGIN_CC_STRICT_VERSIONS=1` also refuses all unlisted versions before spawn.
 
 Plugin 3.1.0 removes Kimi Code releases below `2.8.0` and the `legacy-v1` engine (`0.1` to `0.41`). Those versions refuse before spawn. You can still read historical `legacy-v1` job rows through `job status`, `job result`, and `job replay`, but you cannot resume them. The [runtime release table](../runtime/kimi-releases.ts) is the single source of truth for certified versions.
 
-See the [README](../README.md) for installation steps across Claude Code, Codex, Antigravity, DeepSeek Harness (DSH), and Magpie. See the [model setup guide](./models.md) for model aliases and provider login. Never alter your host application login to configure Kimi.
+See the [v3.1.13 README](https://github.com/linxule/kimi-plugin-cc/blob/v3.1.13/README.md) for installation steps across Claude Code, Codex, Antigravity, DeepSeek Harness (DSH), and Magpie. See the [model setup guide](./models.md) for model aliases and provider login. Never alter your host application login to configure Kimi.
 
 ## Plugin versions and compatibility
 

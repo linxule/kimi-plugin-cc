@@ -1,10 +1,6 @@
 # Security policy
 
-## Report a vulnerability
-
-Use [GitHub private vulnerability reporting](https://github.com/linxule/kimi-plugin-cc/security/advisories/new) to report a security issue. Do not disclose vulnerabilities in public issues.
-
-Include the plugin version, CLI version, affected operation, and a minimal reproduction. Use sanitized setup output. Do not include API keys, OAuth files, or raw Kimi configuration.
+**Retired.** No versions of kimi-plugin-cc receive security fixes. [Migrate to native Kimi Code](docs/native-kimi.md) or review the implementation before maintaining a fork. The archived repository is not an active reporting channel. Do not post credentials, private code or raw configuration in public reports.
 
 ## Review security changes
 

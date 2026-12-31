@@ -23,10 +23,10 @@ export interface ClaudeSurfaceHash {
 }
 
 export const CLAUDE_SURFACE_HASHES: readonly ClaudeSurfaceHash[] = [
-  { path: ".claude-plugin/plugin.json", sha256: "7fc748c7ba3aa9476c28e87e300d9daa75b855aec2ad80aad354bd2b0c389aae" },
-  { path: ".claude-plugin/marketplace.json", sha256: "2a336cb01cb62e198ca75504e4d61b235a25fd8500834342369c1de557b06fce" },
+  { path: ".claude-plugin/plugin.json", sha256: "0e3b6432cf35baa653d4c7d2de8160ee5e3cafbff29489ee16f624242ebed0b9" },
+  { path: ".claude-plugin/marketplace.json", sha256: "e302b59b41f5bfb578b66acae17e6401f58fbf65d005fb72dcc3373a06c5b152" },
   { path: ".mcp.json", sha256: "a48d8f07eed5d99bafba5b11a0fdb681ab4960b59c53ea68c7c04e350f618ded" },
-  { path: "plugin.json", sha256: "95eb35c923b86255d517564eaecf602ab6d59648027fca6529000011704147fc" },
+  { path: "plugin.json", sha256: "4a8bc41c79cae01d6d914b756ce66e0e712fadead5b6a1141b44e1e995eddbae" },
   { path: "mcp_config.json", sha256: "0be7f9fbb8a75863bf96738b99e624fba80f2e160ebae66281d15610c83ab215" },
   { path: "assets/logo.svg", sha256: "2216c896ac716fd40adfe1eacd353e8af9e5824012e903ce52a3bd06f114f8fb" },
   { path: "skills/kimi/SKILL.md", sha256: "ff7e0263d608eeb3c859a918b2b87f3296de5735ce68c680cb75f6a4ee905966" },
@@ -64,7 +64,7 @@ export const CODEX_PLUGIN_MANIFEST = {
   name: PLUGIN_NAME,
   version: PLUGIN_VERSION,
   description:
-    "Universal Kimi Code connector for Codex: 4-tool MCP (kimi_read, kimi_write, kimi_job, kimi_setup), progressive kimi skill, and canonical PreToolUse safety hook.",
+    "Retired. Universal Kimi Code connector for Codex: 4-tool MCP (kimi_read, kimi_write, kimi_job, kimi_setup), progressive kimi skill, and canonical PreToolUse safety hook.",
   author: {
     name: "linxule",
   },
@@ -76,9 +76,9 @@ export const CODEX_PLUGIN_MANIFEST = {
   mcpServers: "./.mcp.json",
   interface: {
     displayName: "Kimi",
-    shortDescription: "Ask, review, challenge, and build with Kimi",
+    shortDescription: "Retired · See the native migration guide",
     longDescription:
-      "Kimi Code workflows for Codex: read-only questions, diff reviews, adversarial challenges, parallel swarms, bounded workspace fixes, autonomous goals, and worktree patches through the 4-tool MCP server and progressive $kimi skill.",
+      "Retired. Last certified with Kimi Code 2.12.0. See the repository for the native migration guide. Kimi Code workflows for Codex: read-only questions, diff reviews, adversarial challenges, parallel swarms, bounded workspace fixes, autonomous goals, and worktree patches through the 4-tool MCP server and progressive $kimi skill.",
     developerName: "linxule",
     category: "Developer Tools",
     capabilities: ["Code Review", "Local Shell", "Write"],
@@ -95,7 +95,7 @@ export const CODEX_PLUGIN_MANIFEST = {
 export const CODEX_MARKETPLACE = {
   name: MARKETPLACE_NAME,
   interface: {
-    displayName: "Kimi Marketplace",
+    displayName: "Kimi Marketplace (retired)",
   },
   plugins: [
     {
@@ -156,8 +156,8 @@ export const DSH_DISCOVERY_INDEX = {
     zh: "Kimi 用于 DeepSeek Harness",
   },
   description: {
-    en: "Universal Kimi Code MCP server and skill bundle for DeepSeek Harness.",
-    zh: "面向 DeepSeek Harness 的通用 Kimi Code MCP 服务与技能包。",
+    en: "Retired. Last certified with Kimi Code 2.12.0. See the repository for the native migration guide.",
+    zh: "已停止维护。最后认证版本为 Kimi Code 2.12.0。请参阅仓库中的原生迁移指南。",
   },
   metadata: {
     categories: {
@@ -177,8 +177,8 @@ export const DSH_DISCOVERY_INDEX = {
         zh: "Kimi 用于 Claude Code、Codex、Antigravity 和 DeepSeek Harness",
       },
       description: {
-        en: "4-tool Kimi Code MCP server (kimi_read, kimi_write, kimi_job, kimi_setup), progressive kimi skill, and canonical PreToolUse safety hook.",
-        zh: "四工具 Kimi Code MCP 服务（kimi_read、kimi_write、kimi_job、kimi_setup）、渐进式 kimi 技能与统一 PreToolUse 安全钩子。",
+        en: "Retired. 4-tool Kimi Code MCP server (kimi_read, kimi_write, kimi_job, kimi_setup), progressive kimi skill, and canonical PreToolUse safety hook.",
+        zh: "已停止维护。四工具 Kimi Code MCP 服务（kimi_read、kimi_write、kimi_job、kimi_setup）、渐进式 kimi 技能与统一 PreToolUse 安全钩子。",
       },
       author: "Xule Lin",
       homepage: "https://github.com/linxule/kimi-plugin-cc#readme",

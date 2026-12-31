@@ -1,7 +1,7 @@
 {
   "name": "kimi-marketplace",
   "interface": {
-    "displayName": "Kimi Marketplace"
+    "displayName": "Kimi Marketplace (retired)"
   },
   "plugins": [
     {
