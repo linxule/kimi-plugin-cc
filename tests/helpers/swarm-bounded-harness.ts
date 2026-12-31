@@ -70,10 +70,21 @@ export async function runLane(options:Options) {
  const root=path.join(BASE,options.name);await mkdir(root);const home=path.join(root,'home');const workspace=path.join(root,'workspace');const data=path.join(root,'data');
  const implementationHashes=await implementationFingerprints();
  await Promise.all([mkdir(home,{mode:0o700}),mkdir(workspace),mkdir(data)]);
- if(execFileSync(BIN,['--version'],{encoding:'utf8'}).trim()!==EXPECTED_VERSION)throw Error(`binary not exact ${EXPECTED_VERSION}`);
  const binaryMain=await realpath(BIN);const sha=createHash('sha256').update(await readFile(binaryMain)).digest('hex');
  if(!/^[a-f0-9]{64}$/.test(STOCK_SHA))throw Error('explicit candidate bundle SHA-256 required');
  if(sha!==STOCK_SHA)throw Error(`binary hash mismatch ${sha}`);
+ // Starting in 2.12 the npm entry point loads the application from a sibling bundle.
+ let appSha256: string | undefined;
+ if (EXPECTED_VERSION === '2.12.0' || process.env.KIMI_PLUGIN_CC_BOUNDED_SMOKE_APP_SHA256) {
+   appSha256 = createHash('sha256').update(await readFile(path.join(path.dirname(binaryMain), 'app.mjs'))).digest('hex');
+   assert.equal(appSha256, process.env.KIMI_PLUGIN_CC_BOUNDED_SMOKE_APP_SHA256, 'stock application hash mismatch');
+ }
+ const version = execFileSync(BIN, ['--version'], {
+   encoding: 'utf8', cwd: workspace,
+   env: { PATH: process.env.PATH, HOME: root, KIMI_CODE_HOME: home,
+     KIMI_CODE_CACHE_DIR: path.join(home, 'cache', 'plugin-cli'), KIMI_CODE_NO_AUTO_UPDATE: '1' },
+ });
+ assert.equal(version.trim(), EXPECTED_VERSION);
  const gitEnv={PATH:process.env.PATH,GIT_CONFIG_GLOBAL:'/dev/null',GIT_CONFIG_SYSTEM:'/dev/null',GIT_AUTHOR_NAME:'retry-control',GIT_AUTHOR_EMAIL:'retry@test',GIT_COMMITTER_NAME:'retry-control',GIT_COMMITTER_EMAIL:'retry@test'};
  const git=(args:string[])=>execFileSync('git',args,{cwd:workspace,env:gitEnv,encoding:'utf8'});
  git(['init','-q']);await writeFile(path.join(workspace,'seed.txt'),'original\n');git(['add','seed.txt']);git(['commit','-q','-m','initial']);
@@ -99,11 +110,19 @@ export async function runLane(options:Options) {
     else if(workerAttempt<=(options.rateLimitCount??0))reply={status:429,headers:{'retry-after':'1'},text:JSON.stringify({error:{type:'rate_limit_error',message:'scripted rate limit'}})};
     else reply={tool:{name:'Write',id:`call_write_${worker}`,args:{path:`${worker}.txt`,content:`CONTROL_${worker}\n`}},delayMs:Math.max(0,(options.holdMs??0)-info.elapsed)};
    }
+   // Stream a first token before the held reply in short overlap controls.
+   // Keep the long recovery cases silent so they exercise the warmup timeout.
+   if(worker && workerAttempt===1 && reply.delayMs && (options.holdMs??0)<10_000 &&
+      (reply.status??200)===200 && !reply.rawEvents && !options.name.startsWith('lifecycle-')){
+    res.writeHead(200,{'content-type':'text/event-stream','cache-control':'no-cache',...reply.headers});
+    res.write(sse({text:'Working.'}).split('\n\n')[0]+'\n\n');
+   }
    if(reply.delayMs){await new Promise<void>(resolve=>{const timer=setTimeout(()=>{responseTimers.delete(timer);resolve();},reply!.delayMs);responseTimers.add(timer);res.once('close',()=>{clearTimeout(timer);responseTimers.delete(timer);resolve();});});}
    if(res.destroyed)return;
    const status=reply.status??200;log({event:'response',index:info.index,worker,status,tool:reply.tool?.name});
    if(status!==200){res.writeHead(status,{'content-type':'application/json',...reply.headers});res.end(reply.text);return;}
-   res.writeHead(200,{'content-type':'text/event-stream','cache-control':'no-cache',...reply.headers});res.end(sse(reply));
+   if(!res.headersSent)res.writeHead(200,{'content-type':'text/event-stream','cache-control':'no-cache',...reply.headers});
+   res.end(sse(reply));
   })().catch(error=>{providerErrors.push(String(error));log({event:'provider-error',message:String(error)});if(!res.headersSent)res.writeHead(500);res.end(String(error));});});
  await new Promise<void>((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
  const address=server.address() as any;
@@ -127,7 +146,7 @@ export async function runLane(options:Options) {
  const toolPolicies=await Promise.all((await files(path.join(home,'sessions'))).filter(p=>p.endsWith('/tool-policy/state.json')).map(async p=>JSON.parse(await readFile(p,'utf8'))));
  const implementationFinalHashes=await implementationFingerprints();
  assert.deepEqual(implementationHashes,implementationFinalHashes,'implementation changed during binary control');
- const output={name:options.name,options:{...options,handler:options.handler?'custom':undefined,postSetup:options.postSetup?'custom':undefined,beforeRun:options.beforeRun?'custom':undefined,afterSettle:options.afterSettle?'custom':undefined},binary:BIN,binaryMain,sha256:sha,implementationHashes,implementationFinalHashes,database,rawJournals,toolPolicies,elapsedMs:Date.now()-startedAt,settledAt,settledMonoMs,afterSettleReport,requestCount:requests.length,requests,attempts:Object.fromEntries(attempts),rejected,closed,providerErrors,setup,report,error,evidence,snapshots,patches,userStatus:git(['status','--porcelain','--untracked-files=all']),userFiles:await readdir(workspace),dataFiles:all};
+ const output={name:options.name,options:{...options,handler:options.handler?'custom':undefined,postSetup:options.postSetup?'custom':undefined,beforeRun:options.beforeRun?'custom':undefined,afterSettle:options.afterSettle?'custom':undefined},binary:BIN,binaryMain,sha256:sha,appSha256,implementationHashes,implementationFinalHashes,database,rawJournals,toolPolicies,elapsedMs:Date.now()-startedAt,settledAt,settledMonoMs,afterSettleReport,requestCount:requests.length,requests,attempts:Object.fromEntries(attempts),rejected,closed,providerErrors,setup,report,error,evidence,snapshots,patches,userStatus:git(['status','--porcelain','--untracked-files=all']),userFiles:await readdir(workspace),dataFiles:all};
  await writeFile(path.join(root,'result.json'),JSON.stringify(output,null,2));
  console.log(JSON.stringify({name:options.name,elapsedMs:output.elapsedMs,requests:requests.length,attempts:output.attempts,peak:evidence.peakActiveTurns,workers:evidence.workers.length,error,report:report.slice(0,200),patches:patches.length}));
  assert.equal(rejected,0,'unexpected provider route/auth');assert.equal(providerErrors.length,0,providerErrors.join('\n'));

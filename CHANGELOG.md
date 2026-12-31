@@ -2,6 +2,12 @@
 
 Release notes for notable plugin changes. Published tags and GitHub Releases never change.
 
+## 3.1.13 — 2026-12-31
+
+- Certify stock [Kimi Code 2.12.0](docs/upstream-2.12.0-certification.md) for all seven operations. Updating the plugin does not change your CLI pin. To install 2.12.0, run `scripts/companion.sh setup --install-kimi`.
+- Keep the Kimi compile cache out of the checkout when a relative cache override is set. Disable user-configured background shell retention for plugin jobs.
+- Restore a paused goal’s readable preview when print exits without announcing a session and the journal uniquely matches the submitted prompt.
+
 ## 3.1.12 — 2026-12-29
 
 - Certify stock [Kimi Code 2.11.1](docs/upstream-2.11.1-certification.md) for all seven operations. Run `scripts/companion.sh setup --install-kimi` to install 2.11.1. Updating the plugin alone leaves your existing CLI pin in place.

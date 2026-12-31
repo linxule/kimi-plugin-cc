@@ -8,7 +8,7 @@ Certified versions with [`acp-preparation`](../runtime/kimi-releases.ts) record 
 
 A worker can exit before the plugin reads its process identity. Once such a launch settles, the record shows it with `rootUnidentified: true` and no identities, and the job keeps the worker's own result. On macOS and Linux, the plugin settles it only when 4 things hold: its own child handle reported the exit, it saw the worker's output pipes close, no process it had seen is still alive, and the operating system reports no process left in the worker's own process group. Until then each check is refused and retried. The teardown deadline bounds the retries; if none succeeds, settlement fails as before, the launch stays pending, and a write swarm captures no patch. Recovery finishes a settled launch of this kind without signalling anything, and refuses one that never settled.
 
-Parallel sessions on `2.8.0` through `2.10.2` keep their `TaskStop`-disabled policy after completion or recovery. Recovery does not remove that policy. On `2.11.0` and `2.11.1` the plugin writes no such policy. Certification covers the managed job lifecycle rather than interactive resumption of historical swarm sessions in another client.
+Parallel sessions on `2.8.0` through `2.10.2` keep their `TaskStop`-disabled policy after completion or recovery. Recovery does not remove that policy. On `2.11.0`, `2.11.1` and `2.12.0` the plugin writes no such policy. Certification covers the managed job lifecycle rather than interactive resumption of historical swarm sessions in another client.
 
 Recovery resolves the real path of `record.cwd` only when deactivating a session through symlinked parent directories. Ownership, workspace, and patch checks still enforce the original recorded path alias.
 
@@ -39,9 +39,9 @@ Keep 5 boundaries in mind when inspecting or recovering an interrupted swarm:
 - a hard kill between process spawn and identity capture leaves an unrecorded launch that `--apply` refuses to guess
 - jobs that failed or stopped before saving a recovery record cannot use automatic recovery
 - Windows supports preview mode only and refuses `--apply` because it lacks durable process-identity verification
-- a changed Kimi home, missing worktree, invalid hook, uncertain process identity, or changed selected CLI binary causes recovery to refuse and preserve evidence
+- a changed Kimi home, missing worktree or uncertain process identity causes recovery to refuse and preserve evidence
 - the plugin never deletes abandoned worktrees by age, so you can inspect and recover them before removing them manually
 
-If `setup --install-kimi` or `KIMI_PLUGIN_CC_KIMI_BIN` changes the selected Kimi binary after launch, select the job's recorded binary again before running `--apply`. Never bypass the hook or kill processes by name to force recovery.
+Only a pending web deactivation requires another Kimi launch and revalidates the hook and CLI. ACP settlement does not relaunch Kimi. For web deactivation, if `setup --install-kimi` or `KIMI_PLUGIN_CC_KIMI_BIN` changes the selected Kimi binary after launch, select the job's recorded binary again before running `--apply`. Never bypass the hook or kill processes by name to force recovery.
 
 Recovery relies on the same local, host-owned SQLite database used for execution plans. It does not protect against an untrusted local database, and Git patch capture retains the repository trust boundary in [the safety guide](safety.md).

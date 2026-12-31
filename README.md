@@ -36,7 +36,7 @@ You need:
 - macOS or Linux
 - Claude Code, Codex, Antigravity, DSH `>=0.2.1-rc.5 <0.3.0`, or Magpie (or any stdio MCP client)
 - Node.js 22.5 or newer (24.9 or newer for DSH)
-- Kimi Code CLI `2.8.0` or newer. For all 7 operations, use an exact certified version. The newest certified version is `2.11.1`.
+- Kimi Code CLI `2.8.0` or newer. For all 7 operations, use an exact certified version. The newest certified version is `2.12.0`.
 
 This plugin does not support model runs on Windows. Contributors can run the [Windows diagnostics checks](./docs/ci.md#windows-spawn-controls).
 
@@ -119,7 +119,7 @@ Run `/path/to/kimi-plugin-cc/scripts/companion.sh setup` and `setup --check` onc
 You can also install [`kimi-plugin-cc` from npm](https://www.npmjs.com/package/kimi-plugin-cc) into a dedicated package directory. Keep that directory separate from `~/.local/share/kimi-plugin-cc`, which stores shared runtime data:
 
 ```sh
-npm install --prefix ~/.local/share/kimi-plugin-cc-pkg kimi-plugin-cc@3.1.12
+npm install --prefix ~/.local/share/kimi-plugin-cc-pkg kimi-plugin-cc@3.1.13
 claude --plugin-dir ~/.local/share/kimi-plugin-cc-pkg/node_modules/kimi-plugin-cc
 ```
 
@@ -177,9 +177,9 @@ Write tasks reject both options. Read and network limits apply to one run only a
 
 ## Keep Kimi working when Kimi updates
 
-Plugin `3.1.12` supports the following Kimi Code versions:
+Plugin `3.1.13` supports the following Kimi Code versions:
 
-- exact `2.8.0`, `2.8.1`, `2.9.0`, `2.9.1`, `2.10.0`, `2.10.1`, `2.10.2`, `2.11.0` and `2.11.1` run all 7 operations
+- exact `2.8.0`, `2.8.1`, `2.9.0`, `2.9.1`, `2.10.0`, `2.10.1`, `2.10.2`, `2.11.0`, `2.11.1` and `2.12.0` run all 7 operations
 - unlisted plain `2.y.z` releases above `2.8.0` run `ask`, `review`, and `challenge` with a warning and `--environment local`
 - unlisted plain `2.y.z` releases above `2.8.0` refuse write tasks, swarm tasks, and `--network` with `KIMI_CAPABILITY_NOT_CERTIFIED`
 - releases below `2.8.0` refuse every operation
@@ -190,7 +190,7 @@ To keep all 7 operations working on a certified binary across every host, run `k
 
 All 5 hosts share one data directory (`<data-dir>`) and one bundled PreToolUse safety hook at `<data-dir>/hook/approval-hook.js`. The default data directory is `~/.local/share/kimi-plugin-cc` (or `$XDG_DATA_HOME/kimi-plugin-cc`) on macOS and Linux, and `%LOCALAPPDATA%\kimi-plugin-cc` on Windows. You can override the base directory with `KIMI_PLUGIN_CC_DATA` so data lives in `$KIMI_PLUGIN_CC_DATA/kimi-plugin-cc`.
 
-Running `setup` once publishes the bundled hook and writes one `# === BEGIN kimi-plugin-cc-managed (v3.1.12) ===` block in `~/.kimi-code/config.toml`. It also replaces any older `:<host-id>` blocks from version 3.0. Hosts that use the same Node binary need only one setup run. If your hosts use different Node paths, point them to the same binary with `KIMI_PLUGIN_CC_NODE_BIN`.
+Running `setup` once publishes the bundled hook and writes one `# === BEGIN kimi-plugin-cc-managed (v3.1.13) ===` block in `~/.kimi-code/config.toml`. It also replaces any older `:<host-id>` blocks from version 3.0. Hosts that use the same Node binary need only one setup run. If your hosts use different Node paths, point them to the same binary with `KIMI_PLUGIN_CC_NODE_BIN`.
 
 ## Manage sessions, models, and jobs
 
@@ -243,7 +243,7 @@ Report bugs or suggest changes in [GitHub issues](https://github.com/linxule/kim
 - macOS 或 Linux
 - Claude Code、Codex、Antigravity、DSH `>=0.2.1-rc.5 <0.3.0` 或 Magpie（或任何 stdio MCP 客户端）
 - Node.js 22.5 或更高版本（DSH 需要 24.9 或更高版本）
-- Kimi Code CLI `2.8.0` 或更高版本。要使用全部 7 项操作，请选择已通过认证的精确版本。最新通过认证的版本为 `2.11.1`。
+- Kimi Code CLI `2.8.0` 或更高版本。要使用全部 7 项操作，请选择已通过认证的精确版本。最新通过认证的版本为 `2.12.0`。
 
 Windows 不支持运行模型任务。贡献者可以运行 [Windows 诊断检查](./docs/ci.md#windows-spawn-controls)。
 
@@ -326,7 +326,7 @@ magpie library mcp add kimi /path/to/kimi-plugin-cc/scripts/companion.sh mcp age
 你也可以从 npm 安装 [`kimi-plugin-cc` 包](https://www.npmjs.com/package/kimi-plugin-cc) 到单独的包目录中。请将该目录与存放共享运行时数据的 `~/.local/share/kimi-plugin-cc` 分开：
 
 ```sh
-npm install --prefix ~/.local/share/kimi-plugin-cc-pkg kimi-plugin-cc@3.1.12
+npm install --prefix ~/.local/share/kimi-plugin-cc-pkg kimi-plugin-cc@3.1.13
 claude --plugin-dir ~/.local/share/kimi-plugin-cc-pkg/node_modules/kimi-plugin-cc
 ```
 
@@ -384,9 +384,9 @@ Kimi 会收到每个会话主日志的路径，并按需读取内容。当你设
 
 ## 在 Kimi 更新时保持兼容
 
-插件 `3.1.12` 支持以下 Kimi Code 版本：
+插件 `3.1.13` 支持以下 Kimi Code 版本：
 
-- 精确版本 `2.8.0`、`2.8.1`、`2.9.0`、`2.9.1`、`2.10.0`、`2.10.1`、`2.10.2`、`2.11.0` 和 `2.11.1` 支持运行全部 7 项操作
+- 精确版本 `2.8.0`、`2.8.1`、`2.9.0`、`2.9.1`、`2.10.0`、`2.10.1`、`2.10.2`、`2.11.0`、`2.11.1`、`2.12.0` 和 `2.12.0` 支持运行全部 7 项操作
 - 高于 `2.8.0` 的未列入正式版 `2.y.z` 可以带警告并使用 `--environment local` 运行只读的 `ask`、`review` 和 `challenge`
 - 高于 `2.8.0` 的未列入正式版 `2.y.z` 会以 `KIMI_CAPABILITY_NOT_CERTIFIED` 拒绝写入任务、swarm 任务和 `--network`
 - 低于 `2.8.0` 的版本会拒绝所有操作
@@ -397,7 +397,7 @@ Kimi 会收到每个会话主日志的路径，并按需读取内容。当你设
 
 全部 5 个宿主共享同一个数据目录（`<data-dir>`）和位于 `<data-dir>/hook/approval-hook.js` 的单一打包 PreToolUse 安全钩子。默认数据目录在 macOS 和 Linux 上为 `~/.local/share/kimi-plugin-cc`（或 `$XDG_DATA_HOME/kimi-plugin-cc`），在 Windows 上为 `%LOCALAPPDATA%\kimi-plugin-cc`。你可以用 `KIMI_PLUGIN_CC_DATA` 覆盖父级基础目录，使数据存放在 `$KIMI_PLUGIN_CC_DATA/kimi-plugin-cc` 下。
 
-运行一次 `setup` 即可发布打包好的安全钩子，并在 `~/.kimi-code/config.toml` 中写入单一的 `# === BEGIN kimi-plugin-cc-managed (v3.1.12) ===` 配置块，同时自动合并 3.0 版本遗留的 `:<host-id>` 配置块。共享同一个 Node 二进制文件的宿主只需运行一次 `setup`。如果不同宿主解析到不同的 Node 路径，请通过 `KIMI_PLUGIN_CC_NODE_BIN` 将它们指向同一个 Node 可执行文件。
+运行一次 `setup` 即可发布打包好的安全钩子，并在 `~/.kimi-code/config.toml` 中写入单一的 `# === BEGIN kimi-plugin-cc-managed (v3.1.13) ===` 配置块，同时自动合并 3.0 版本遗留的 `:<host-id>` 配置块。共享同一个 Node 二进制文件的宿主只需运行一次 `setup`。如果不同宿主解析到不同的 Node 路径，请通过 `KIMI_PLUGIN_CC_NODE_BIN` 将它们指向同一个 Node 可执行文件。
 
 ## 管理会话、模型和任务
 
@@ -450,7 +450,7 @@ Vous avez besoin des éléments suivants :
 - macOS ou Linux
 - Claude Code, Codex, Antigravity, DSH `>=0.2.1-rc.5 <0.3.0` ou Magpie (ou tout client MCP stdio)
 - Node.js 22.5 ou plus récent (24.9 ou plus récent pour DSH)
-- Kimi Code CLI `2.8.0` ou plus récent. Pour les 7 opérations, choisissez une version exacte certifiée. La version certifiée la plus récente est la `2.11.1`.
+- Kimi Code CLI `2.8.0` ou plus récent. Pour les 7 opérations, choisissez une version exacte certifiée. La version certifiée la plus récente est la `2.12.0`.
 
 Ce plugin ne prend pas en charge l'exécution des modèles sous Windows. Les contributeurs peuvent lancer les [vérifications de diagnostic sous Windows](./docs/ci.md#windows-spawn-controls).
 
@@ -533,7 +533,7 @@ Exécutez ensuite `/path/to/kimi-plugin-cc/scripts/companion.sh setup` et `setup
 Vous pouvez aussi installer [`kimi-plugin-cc` depuis npm](https://www.npmjs.com/package/kimi-plugin-cc) dans un répertoire de paquet dédié. Gardez ce répertoire séparé de `~/.local/share/kimi-plugin-cc`, qui stocke les données d'exécution partagées :
 
 ```sh
-npm install --prefix ~/.local/share/kimi-plugin-cc-pkg kimi-plugin-cc@3.1.12
+npm install --prefix ~/.local/share/kimi-plugin-cc-pkg kimi-plugin-cc@3.1.13
 claude --plugin-dir ~/.local/share/kimi-plugin-cc-pkg/node_modules/kimi-plugin-cc
 ```
 
@@ -591,9 +591,9 @@ Les tâches en écriture refusent ces 2 options. Ces limites de lecture et de r�
 
 ## Garder Kimi fonctionnel lors des mises à jour
 
-Le plugin `3.1.12` prend en charge les versions suivantes de Kimi Code :
+Le plugin `3.1.13` prend en charge les versions suivantes de Kimi Code :
 
-- les versions exactes `2.8.0`, `2.8.1`, `2.9.0`, `2.9.1`, `2.10.0`, `2.10.1`, `2.10.2`, `2.11.0` et `2.11.1` exécutent les 7 opérations
+- les versions exactes `2.8.0`, `2.8.1`, `2.9.0`, `2.9.1`, `2.10.0`, `2.10.1`, `2.10.2`, `2.11.0`, `2.11.1` et `2.12.0` exécutent les 7 opérations
 - les versions `2.y.z` standard non répertoriées supérieures à `2.8.0` exécutent `ask`, `review` et `challenge` en lecture seule avec un avertissement et `--environment local`
 - les versions `2.y.z` standard non répertoriées supérieures à `2.8.0` refusent les tâches en écriture, les tâches swarm et `--network` avec le code `KIMI_CAPABILITY_NOT_CERTIFIED`
 - les versions inférieures à `2.8.0` refusent toutes les opérations
@@ -604,7 +604,7 @@ Pour conserver les 7 opérations sur un binaire certifié partagé par tous les 
 
 Les 5 hôtes partagent un seul répertoire de données (`<data-dir>`) et un seul hook de sécurité PreToolUse empaqueté dans `<data-dir>/hook/approval-hook.js`. Le répertoire de données par défaut est `~/.local/share/kimi-plugin-cc` (ou `$XDG_DATA_HOME/kimi-plugin-cc`) sous macOS et Linux, et `%LOCALAPPDATA%\kimi-plugin-cc` sous Windows. Vous pouvez remplacer le répertoire parent avec `KIMI_PLUGIN_CC_DATA` pour stocker les données dans `$KIMI_PLUGIN_CC_DATA/kimi-plugin-cc`.
 
-Exécuter `setup` une seule fois publie le hook empaqueté et écrit un bloc unique `# === BEGIN kimi-plugin-cc-managed (v3.1.12) ===` dans `~/.kimi-code/config.toml`. Cette commande remplace aussi automatiquement les anciens blocs `:<host-id>` de la version 3.0. Les hôtes qui partagent le même binaire Node n'ont besoin que d'une seule exécution de `setup`. Si vos hôtes utilisent des chemins Node différents, pointez-les vers le même binaire avec `KIMI_PLUGIN_CC_NODE_BIN`.
+Exécuter `setup` une seule fois publie le hook empaqueté et écrit un bloc unique `# === BEGIN kimi-plugin-cc-managed (v3.1.13) ===` dans `~/.kimi-code/config.toml`. Cette commande remplace aussi automatiquement les anciens blocs `:<host-id>` de la version 3.0. Les hôtes qui partagent le même binaire Node n'ont besoin que d'une seule exécution de `setup`. Si vos hôtes utilisent des chemins Node différents, pointez-les vers le même binaire avec `KIMI_PLUGIN_CC_NODE_BIN`.
 
 ## Gérer les sessions, les modèles et les tâches
 
@@ -657,7 +657,7 @@ Signalez les bogues ou proposez des modifications dans les [issues GitHub](https
 - macOS または Linux
 - Claude Code、Codex、Antigravity、DSH `>=0.2.1-rc.5 <0.3.0`、または Magpie（もしくは任意の stdio MCP クライアント）
 - Node.js 22.5 以降（DSH は 24.9 以降）
-- Kimi Code CLI `2.8.0` 以降。全 7 操作を使うには、認定済みのバージョンを指定してください。認定済みの最新版は `2.11.1` です。
+- Kimi Code CLI `2.8.0` 以降。全 7 操作を使うには、認定済みのバージョンを指定してください。認定済みの最新版は `2.12.0` です。
 
 Windows ではモデル実行をサポートしていません。コントリビューターは [Windows 診断チェック](./docs/ci.md#windows-spawn-controls) を実行できます。
 
@@ -740,7 +740,7 @@ magpie library mcp add kimi /path/to/kimi-plugin-cc/scripts/companion.sh mcp age
 専用のパッケージディレクトリに [npm から `kimi-plugin-cc`](https://www.npmjs.com/package/kimi-plugin-cc) をインストールすることもできます。共有ランタイムデータを保存する `~/.local/share/kimi-plugin-cc` とは別のディレクトリを指定してください：
 
 ```sh
-npm install --prefix ~/.local/share/kimi-plugin-cc-pkg kimi-plugin-cc@3.1.12
+npm install --prefix ~/.local/share/kimi-plugin-cc-pkg kimi-plugin-cc@3.1.13
 claude --plugin-dir ~/.local/share/kimi-plugin-cc-pkg/node_modules/kimi-plugin-cc
 ```
 
@@ -798,9 +798,9 @@ Kimi は各セッションのメインログへのパスを受け取り、必要
 
 ## Kimi 更新時も動作を維持する
 
-プラグイン `3.1.12` がサポートする Kimi Code のバージョンは以下のとおりです。
+プラグイン `3.1.13` がサポートする Kimi Code のバージョンは以下のとおりです。
 
-- 完全一致の `2.8.0`、`2.8.1`、`2.9.0`、`2.9.1`、`2.10.0`、`2.10.1`、`2.10.2`、`2.11.0`、`2.11.1` は全 7 操作を実行できる
+- 完全一致の `2.8.0`、`2.8.1`、`2.9.0`、`2.9.1`、`2.10.0`、`2.10.1`、`2.10.2`、`2.11.0`、`2.11.1`、`2.12.0` は全 7 操作を実行できる
 - `2.8.0` より新しい未登録の通常版 `2.y.z` は、警告付きかつ `--environment local` で読み取り専用の `ask`、`review`、`challenge` を実行できる
 - `2.8.0` より新しい未登録の通常版 `2.y.z` は、書き込みタスク、スウォームタスク、`--network` を `KIMI_CAPABILITY_NOT_CERTIFIED` で拒否する
 - `2.8.0` 未満のリリースはすべての操作を拒否する
@@ -811,7 +811,7 @@ Kimi は各セッションのメインログへのパスを受け取り、必要
 
 全 5 ホストは、1 つのデータディレクトリ（`<data-dir>`）と `<data-dir>/hook/approval-hook.js` にある 1 つのバンドル済み PreToolUse 安全フックを共有します。既定のデータディレクトリは、macOS と Linux では `~/.local/share/kimi-plugin-cc`（または `$XDG_DATA_HOME/kimi-plugin-cc`）、Windows では `%LOCALAPPDATA%\kimi-plugin-cc` です。親ディレクトリを `KIMI_PLUGIN_CC_DATA` で上書きすると、データは `$KIMI_PLUGIN_CC_DATA/kimi-plugin-cc` に保存されます。
 
-`setup` を 1 回実行すると、バンドル済みフックが配置され、`~/.kimi-code/config.toml` に単一の `# === BEGIN kimi-plugin-cc-managed (v3.1.12) ===` ブロックが書き込まれます。バージョン 3.0 の古い `:<host-id>` ブロックも自動的に統合されます。同じ Node バイナリを使うホスト間では、`setup` の実行は 1 回だけで十分です。ホストごとに異なる Node パスが解決される場合は、`KIMI_PLUGIN_CC_NODE_BIN` で同じ Node バイナリを指定してください。
+`setup` を 1 回実行すると、バンドル済みフックが配置され、`~/.kimi-code/config.toml` に単一の `# === BEGIN kimi-plugin-cc-managed (v3.1.13) ===` ブロックが書き込まれます。バージョン 3.0 の古い `:<host-id>` ブロックも自動的に統合されます。同じ Node バイナリを使うホスト間では、`setup` の実行は 1 回だけで十分です。ホストごとに異なる Node パスが解決される場合は、`KIMI_PLUGIN_CC_NODE_BIN` で同じ Node バイナリを指定してください。
 
 ## セッション、モデル、ジョブを管理する
 

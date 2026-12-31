@@ -35,6 +35,7 @@ import stock2101Pins from "./pins-2.10.1.json" with { type: "json" };
 import stock2102Pins from "./pins-2.10.2.json" with { type: "json" };
 import stock2110Pins from "./pins-2.11.0.json" with { type: "json" };
 import stock2111Pins from "./pins-2.11.1.json" with { type: "json" };
+import stock2120Pins from "./pins-2.12.0.json" with { type: "json" };
 import stock291Pins from "./pins-2.9.1.json" with { type: "json" };
 import { KIMI_V2_RELEASES, kimiVersionsWith } from "../../runtime/kimi-releases.js";
 import { PLAN_PAIR_BOOKKEEPING } from "../../runtime/native-v2-preflight.js";
@@ -230,6 +231,7 @@ const HASHES_2_8_0: Record<string, string> = {
 };
 
 const PINNED_HASHES: Record<string, Record<string, string>> = {
+  "2.12.0": stock2120Pins,
   "2.11.1": stock2111Pins,
   "2.11.0": stock2110Pins,
   "2.10.1": stock2101Pins,
@@ -318,6 +320,18 @@ const isStock210 = isStock29 && upstreamAtLeast(2, 10);
 /** 2.11.0 moved subagent, task and MCP agent code under `features/` and rebuilt the tool-executor hook composition. */
 const stock211Layout = (version: string) => versionAtLeast(version, 2, 11);
 const isStock211 = isStock210 && upstreamAtLeast(2, 11);
+const isStock212 = isStock211 && upstreamAtLeast(2, 12);
+
+// At 2.12 KAP re-exports the agent core's protocol schemas.
+function protocolSchema(name: string): string {
+  const exposed = read(`${KAP}/protocol/${name}.ts`);
+  if (!isStock212) return exposed;
+  expect(exposed.trim()).toBe(`export * from '@moonshot-ai/agent-core-v2/protocol/${name}';`);
+  const pkg = JSON.parse(read("packages/agent-core-v2/package.json"));
+  expect(pkg.exports["./protocol/*"].default).toBe("./src/kap/protocol/*.ts");
+  return read(`${CORE}/kap/protocol/${name}.ts`);
+}
+
 // These tags share the composed services, ACP binding and outbox shutdown paths.
 const hasComposedServices = isStock210 && upstreamVersion() !== "2.10.0";
 const subagentDir = isStock211 ? `${CORE}/features/subagent/session` : `${CORE}/session/subagent`;
@@ -343,6 +357,23 @@ suite("native-v2 tag scan (>= 2.8.0 floor): the no-plan construction holds at th
       const actual = createHash("sha256").update(readFileSync(abs(rel))).digest("hex");
       expect(actual, `${rel} changed since the audited ${version} bytes`).toBe(expected);
     }
+  });
+
+  if (isStock212) test("the split launcher still enters the CLI without drawing early input, and print fails on unflushed journals", () => {
+    orderedIndexes(read("apps/kimi-code/tsdown.config.ts"), [
+      "entry: ['./src/launcher.ts']", "entryFileNames: 'main.mjs'", "entry: ['./src/main.ts']", "entryFileNames: 'app.mjs'",
+    ], "CLI bundle entries");
+    orderedIndexes(read(`${CLI}/native/cache-base.ts`), [
+      "optionalEnvValue(env, 'KIMI_CODE_CACHE_DIR')", "if (cacheDirEnv !== null) return cacheDirEnv;", "if (platform === 'darwin')",
+    ], "explicit cache location before platform defaults");
+    expect(read(`${CLI}/launcher.ts`)).toContain("void import(new URL('app.mjs', import.meta.url).href);");
+    expect(read(`${CLI}/main.ts`)).toContain("const { main } = await import('./cli/main');");
+    expect(read(`${CLI}/early-input/show.ts`)).toContain("if (process.argv.length > 2 || !process.stdin.isTTY || !process.stdout.isTTY) return undefined;");
+    orderedIndexes(read(`${CLI}/cli/v2/run-v2-print.ts`), [
+      "raceWithTimeout(flushWires(), CLI_SHUTDOWN_TIMEOUT_MS)", "journalFlushFailed = true;", "await client.close();",
+      "appendLogs.unflushedCount(sessionJournalScope);", "if (journalFlushFailed || unsavedCount > 0) {",
+      "if (!process.exitCode) process.exitCode = 1;",
+    ], "print journal shutdown");
   });
 
   if (isStock210 && upstreamVersion() === "2.10.2") test("print and child turns wait for startup before dispatch", () => {
@@ -475,14 +506,14 @@ suite("native-v2 tag scan (>= 2.8.0 floor): the no-plan construction holds at th
   });
 
   test("WebSocket state proof remains authenticated and bound to the live main agent", () => {
-    const schema = read(`${KAP}/protocol/ws-agent.ts`);
+    const schema = protocolSchema("ws-agent");
     for (const field of ["session_id", "agent_id", "model", "permission_mode", "plan_mode", "swarm_mode", "tower_mode"]) {
       expect(schema).toContain(field);
     }
     expect(read(`${KAP}/transport/ws/bearerProtocol.ts`)).toContain("kimi-code.bearer.");
     expect(read(`${KAP}/transport/ws/v1/agentState.ts`)).toContain("readAgentState");
     const broadcaster = read(`${KAP}/transport/ws/v1/sessionEventBroadcaster.ts`);
-    const control = read(`${KAP}/protocol/ws-control.ts`);
+    const control = protocolSchema("ws-control");
     expect(control).toContain("type: z.literal('subscribe')");
     expect(control).toContain("type: z.literal('response')");
     expect(control).toContain("request_id: z.string().min(1)");
@@ -524,13 +555,14 @@ suite("native-v2 tag scan (>= 2.8.0 floor): the no-plan construction holds at th
     expect(web).toContain("authTokenService: options.authTokenService");
     expect(web).toContain("disableAuth: options.dangerousBypassAuth");
     const meta = read(`${KAP}/routes/meta.ts`);
-    expect(meta).toContain("KIMI_AGENT_PROTOCOL_VERSION = '1.0.0'");
+    if (isStock212) expect(meta).toContain("import { KIMI_AGENT_PROTOCOL_VERSION } from '../protocolVersion';");
+    expect(isStock212 ? read(`${KAP}/protocolVersion.ts`) : meta).toContain("KIMI_AGENT_PROTOCOL_VERSION = '1.0.0'");
     expect(meta).toContain("kimi_agent_protocol_version: KIMI_AGENT_PROTOCOL_VERSION");
     expect(meta).toContain("websocket: true as const");
     expect(meta).toContain("interactions_list: true as const");
     expect(meta).toContain("session_wait: true as const");
     expect(meta).toContain("dangerous_bypass_auth: opts.dangerousBypassAuth");
-    const schema = read(`${KAP}/protocol/rest-meta.ts`);
+    const schema = protocolSchema("rest-meta");
     expect(schema).toContain("kimi_agent_protocol_version: z.string().min(1)");
     expect(schema).toContain("product: z.string().min(1).optional()");
     expect(schema).toContain("interactions_list: z.literal(true)");
@@ -538,7 +570,8 @@ suite("native-v2 tag scan (>= 2.8.0 floor): the no-plan construction holds at th
     const routes = read(`${KAP}/routes/registerApiV1Routes.ts`);
     expect(routes).toContain("product: opts.hostIdentity.productName");
     expect(routes).toContain("serverId: opts.serverId ?? ulid()");
-    expect(read(`${KAP}/index.ts`)).toContain("export { KIMI_AGENT_PROTOCOL_VERSION } from './routes/meta';");
+    const versionModule = isStock212 ? "protocolVersion" : "routes/meta";
+    expect(read(`${KAP}/index.ts`)).toContain(`export { KIMI_AGENT_PROTOCOL_VERSION } from './${versionModule}';`);
     const start = read(`${KAP}/start.ts`);
     expect(start).toContain("const disableAuth = opts.disableAuth === true || opts.socketPath !== undefined;");
     expect(start).toContain("if (!disableAuth) {");
@@ -589,7 +622,12 @@ suite("native-v2 tag scan (>= 2.8.0 floor): the no-plan construction holds at th
     const prediction = read(`${CORE}/features/promptPrediction/promptPredictionService.ts`);
     expect(prediction).toContain(isStock29 ? "scope.loop.requester.with({" : "type: 'operation'");
     expect(prediction).toContain(isStock29 ? "attributes: { kind: 'prediction'" : "requestKind: 'prompt_prediction'");
-    expect(prediction).toContain("if (plan !== null || !this.stillCurrent(active, scope, contextSnapshot))");
+    if (isStock212) {
+      expect(prediction).toContain("if (bootstrap.args.nonInteractive === true) return;");
+      expect(prediction).toContain("if (plan !== null || !stillCurrent(current, scope, contextSnapshot))");
+    } else {
+      expect(prediction).toContain("if (plan !== null || !this.stillCurrent(active, scope, contextSnapshot))");
+    }
     const goal = read(`${CLI}/cli/goal-prompt.ts`);
     expect(goal).toContain("complete: 0");
     expect(goal).toContain("blocked: 3");
@@ -598,7 +636,8 @@ suite("native-v2 tag scan (>= 2.8.0 floor): the no-plan construction holds at th
     if (isStock211) {
       // The turn a goal run submits, and so its journal prompt and stored preview, is the whitespace-collapsed objective.
       orderedIndexes(goal, ["const args = trimmed.replace(/^\\/goal/, '').trim();", "const parsed = parseGoalCommand(args);", "return { objective: parsed.objective, replace: parsed.replace };"], "headless goal parse");
-      orderedIndexes(sliceBetween(read(`${CLI}/tui/commands/goal.ts`), "export function parseGoalCommand(", "\n}\n"), [
+      const parser = isStock212 ? "utils/goal-command.ts" : "tui/commands/goal.ts";
+      orderedIndexes(sliceBetween(read(`${CLI}/${parser}`), "export function parseGoalCommand(", "\n}\n"), [
         "const tokens = args.split(/\\s+/);", "if (tokens[index] === '--') {", "const objective = tokens.slice(index).join(' ').trim();",
       ], "goal objective");
       orderedIndexes(runner, ["await runNativeGoalTurn(", "goalCreate.objective,"], "the goal turn submits the objective");
@@ -654,7 +693,11 @@ suite("native-v2 tag scan (>= 2.8.0 floor): the no-plan construction holds at th
   if (isStock210) test("hook reloads serialize and the managed child can disable file watchers", () => {
     const runner = read(`${CORE}/features/externalHooks/app/externalHooksRunnerService.ts`);
     expect(runner).toContain("this.reloadTail = this.reloadTail.catch(() => undefined).then(() => this.loadSafe());");
-    orderedIndexes(runner, ["private async triggerInner(", "await this.reloadTail;", "await runMatchedHooks("], "reload before dispatch");
+    const dispatch = isStock212 ? [
+      "const [shellResults, jsResults] = await Promise.all([", "runMatchedHooks(", "this.runMatchedRuntimeHooks(event, normalizedArgs),",
+      "const results = [...shellResults, ...jsResults];", "return results;",
+    ] : ["await runMatchedHooks("];
+    orderedIndexes(runner, ["private async triggerInner(", "await this.reloadTail;", ...dispatch], "reload before dispatch");
     const agent = read(`${CORE}/features/externalHooks/agent/agentExternalHooksService.ts`);
     orderedIndexes(agent, [
       "private async runPreToolUse(", "await this.runner.settled();", "this.runner.hasHooksFor('PreToolUse')",
@@ -762,10 +805,38 @@ suite("native-v2 tag scan (>= 2.8.0 floor): the no-plan construction holds at th
     expect(check.indexOf("if (target !== undefined && (await this.writesOnlyPlanFile(context, target))) {")).toBeGreaterThan(gate);
   });
 
-  if (isStock211) test("every tool call runs through its agent's one registry-backed executor", () => {
+  if (isStock212) test("runtime JS hooks and external model transports require KAP registration, not just persisted provider IDs", () => {
+    const roots = [CORE, CORE_RUNTIME, CLI, KAP, SDK, KLIENT, ACP];
+    const providers = `${CORE}/features/plugin/app/runtimeProviders.ts`;
+    expect(filesContaining(roots, /\.registerRuntimeHook(?:\?\.)?\s*\(/)).toEqual([`${KAP}/transport/ws/v1/pluginRequests.ts`]);
+    expect(filesContaining(roots, /\.registerProvider(?:\?\.)?\s*\(/)).toEqual([`${KAP}/services/plugins/pluginProviderOps.ts`]);
+    expect(filesContaining(roots, /\.registerRuntimeProvider(?:\?\.)?\s*\(/)).toEqual([providers]);
+    expect(filesContaining(roots, /\b(?:acpTransport|backendTransport)\s*:/)).toEqual([`${CORE}/features/providerCatalog/catalog/providerCatalogService.ts`]);
+    const runtime = read(providers);
+    const seed = sliceBetween(runtime, "private seedKnownDynamicProvidersFromDisk(): void {", "private persistKnownDynamicProvider(");
+    expect(seed).toContain("this.providerCatalog.recordKnownDynamicProvider?.(item.trim())");
+    expect(seed).not.toContain("registerRuntimeProvider");
+    orderedIndexes(runtime, [
+      "async registerProvider(", "if (!this.flags.enabled(UI_PLUGINS_FLAG_ID))", "throw new Error2(",
+      "this.providerCatalog.registerRuntimeProvider(registration);",
+      "async reconcile()", "const current = this.providerCatalog.listRuntimeProviders();", "if (current.length === 0) return;",
+      "for (const reg of current)", "if (reg.transport.kind === 'http')", "this.providerCatalog.registerRuntimeProvider({",
+    ], "only live HTTP registrations can be re-registered on reconcile");
+    expect(read(`${CORE}/features/externalHooks/app/externalHooksRunnerService.ts`))
+      .toContain("if (this.flags !== undefined && !this.flags.enabled(UI_PLUGINS_FLAG_ID))");
+    orderedIndexes(read(`${CORE}/agent/loop/loopService.ts`), [
+      "const model = this.providerCatalog.get(resolved.modelAlias);",
+      "(model.acpTransport !== undefined || model.backendTransport !== undefined) &&",
+      "return this.acpTurnRunner.createRequester(model, config)",
+    ], "external requester selection");
+  });
+
+  if (isStock211) test("all native tool calls run through the agent's registry-backed executor", () => {
     const roots = [CORE, CORE_RUNTIME, CLI, KAP, SDK, KLIENT, ACP];
     const servicePath = `${CORE}/agent/toolExecutor/toolExecutorService.ts`;
-    expect(filesContaining(roots, "new ToolExecutor(")).toEqual([servicePath]);
+    const acpPath = `${CORE}/agent/acp/acpTurnRunnerService.ts`;
+    const loopPath = `${CORE}/agent/loop/loopService.ts`;
+    expect(filesContaining(roots, /new ToolExecutor\b/)).toEqual(isStock212 ? [acpPath, servicePath] : [servicePath]);
     const service = read(servicePath);
     orderedIndexes(service, [
       "this.hookRegistry = createToolExecutorHookRegistry<AgentToolContext, AgentToolPreparation>();",
@@ -777,10 +848,27 @@ suite("native-v2 tag scan (>= 2.8.0 floor): the no-plan construction holds at th
       "hook: persistentHook,",
     ], "the executor's hook forwards every decision point to the registry");
     expect(filesContaining(roots, "executor.execute(")).toEqual([
+      ...(isStock212 ? [acpPath, loopPath] : []),
       `${CORE}/agent/shellCommand/shellCommandService.ts`,
       `${CORE}/features/tower/sandbox/execTool.ts`,
       `${CORE_RUNTIME}/loop/loop-actor.ts`,
     ]);
+    if (isStock212) {
+      // The second executor projects an external provider's events, not native tool implementations.
+      orderedIndexes(read(loopPath), [
+        "this.acpTurnRunner?.canHandleToolCall(call) === true", "? this.acpTurnRunner.executeToolCall(call, ctx)",
+        ": this.toolExecutor.executor.execute(call, ctx)",
+      ], "native loop dispatch");
+      const acp = read(acpPath);
+      expect(acp).toContain("return call.extras?.[ACP_EXTERNAL_CALL_MARKER] === true || this.externalToolsByLoopId.has(call.id);");
+      expect(acp).toContain("private readonly executor = new ToolExecutor<AgentToolContext>([]);");
+      expect(acp.match(/this\.executor\.\w+/g)).toEqual(["this.executor.execute", "this.executor.addExecute"]);
+      orderedIndexes(acp, [
+        "private ensureVirtualToolRegistered(", "execute: async (ctx) => {", "const state = this.externalToolsByLoopId.get(ctx.call.id);",
+        "await waitForSignalOrWake(state.waiters, () => state.settled, ctx.signal, true);",
+        ": textToolReturn(state.outputText);", "this.executor.addExecute(tool);",
+      ], "virtual tool only waits for an external result");
+    }
     // Nothing pauses or resumes a tool hook. The registry pauses a nonblocking hook that throws, and
     // every tool hook is registered blocking; the decision chains never suspend one that throws; and
     // nothing calls the registry's manual pause. A registration leaves only through its own disposable.
@@ -888,7 +976,15 @@ suite("native-v2 tag scan (>= 2.8.0 floor): the no-plan construction holds at th
       "permitting(items, [context], control) {", "return firstRejection(items, context, control);",
     ], "decision chains");
     const registry = read(`${CORE_RUNTIME}/hook/registry.ts`);
-    expect(registry).toContain("const items = [...groups.values()].flatMap((group) => group.filter((item) => item.point === point && !item.paused));");
+    if (isStock212) {
+      orderedIndexes(registry, [
+        "const items = [...groups.values()]", ".flatMap((group) => group.filter((item) => item.point === point && !item.paused))",
+        ".toSorted((left, right) => left.order - right.order);", "const blocking = items.filter((item) => item.mode === 'blocking');",
+        "result: chain(blocking, args, control),",
+      ], "active hooks are ordered within a phase and all blocking hooks enter its chain");
+    } else {
+      expect(registry).toContain("const items = [...groups.values()].flatMap((group) => group.filter((item) => item.point === point && !item.paused));");
+    }
     expect(registry).toContain("if (implementer) assertImplementerAvailable(point);");
     const executor = read(`${CORE_RUNTIME}/tool/tool-executor.ts`);
     orderedIndexes(executor, [
@@ -962,10 +1058,13 @@ suite("native-v2 tag scan (>= 2.8.0 floor): the no-plan construction holds at th
     }
     // A name added here is a feature to read before the next row is certified.
     expect([...names].sort()).toEqual([
-      "KIMI_CODE_EXPERIMENTAL_AUTO_REVIEW", "KIMI_CODE_EXPERIMENTAL_CONTEXT_INSPECTOR", "KIMI_CODE_EXPERIMENTAL_FLAG",
-      "KIMI_CODE_EXPERIMENTAL_NOTIFY_USER", "KIMI_CODE_EXPERIMENTAL_PROMPT_PREDICTION", "KIMI_CODE_EXPERIMENTAL_READ_MEDIA_MERGED",
+      "KIMI_CODE_EXPERIMENTAL_AUTO_REVIEW",
+      ...(isStock212 ? [] : ["KIMI_CODE_EXPERIMENTAL_CONTEXT_INSPECTOR"]),
+      "KIMI_CODE_EXPERIMENTAL_FLAG", "KIMI_CODE_EXPERIMENTAL_NOTIFY_USER",
+      ...(isStock212 ? [] : ["KIMI_CODE_EXPERIMENTAL_PROMPT_PREDICTION", "KIMI_CODE_EXPERIMENTAL_READ_MEDIA_MERGED"]),
       "KIMI_CODE_EXPERIMENTAL_SESSION_MENTIONS", "KIMI_CODE_EXPERIMENTAL_SIDEBAR_MULTI_TAB", "KIMI_CODE_EXPERIMENTAL_TOWER",
       "KIMI_CODE_EXPERIMENTAL_TUI_DOM",
+      ...(isStock212 ? ["KIMI_CODE_EXPERIMENTAL_UI_PLUGINS"] : []),
     ]);
     // The plugin leaves auto review as the user set it: off by default, never switched on by the master flag.
     const flag = read(`${CORE}/features/autoReview/flag.ts`);
@@ -1015,10 +1114,11 @@ suite("native-v2 tag scan (>= 2.8.0 floor): the no-plan construction holds at th
     const service = read(`${CORE}/agent/toolExecutor/toolExecutorService.ts`);
     if (isStock211) {
       orderedIndexes(service, [
-        ": splitSettledToolContent(settled, settledToolNote(snapshot)).output;",
+        isStock212 ? ": toolOutputContent(settled.content);" : ": splitSettledToolContent(settled, settledToolNote(snapshot)).output;",
         "new ToolResultEvent({", "toolCallId: event.call.id,", "output,",
       ], "result keeps the call ID");
-      expect(read(`${CORE}/agent/toolExecutor/toolResult.ts`)).toContain(
+      const output = isStock212 ? `${CORE_RUNTIME}/loop/tool/outcome.ts` : `${CORE}/agent/toolExecutor/toolResult.ts`;
+      expect(read(output)).toContain(
         "return parts.every((part) => part.type === 'text')\n    ? parts.map((part) => part.type === 'text' ? part.text : '').join('')",
       );
     } else {
@@ -1083,15 +1183,28 @@ suite("native-v2 tag scan (>= 2.8.0 floor): the no-plan construction holds at th
     const loop = read(`${CORE_RUNTIME}/loop/loop-actor.ts`);
     expect(loop.split("this.executor.execute(").length - 1).toBe(1);
     const method = sliceBetween(loop, "  private executeToolBatch(batch: TurnToolBatch)", "\n  private abortToolBatch(");
-    const blocked = sliceBetween(method, "    if (batch.blocked !== undefined) {\n      return this.transition(() => {", "\n      });\n    }\n");
-    expect(blocked).toContain("const outcome = blockedToolOutcome(toolCall, blocked.cause, blocked.result);");
-    expect(blocked).toContain("\n        return result;\n");
+    const blocked = isStock212
+      ? sliceBetween(method, "    if (batch.blocked !== undefined) {", "\n    }\n")
+      : sliceBetween(method, "    if (batch.blocked !== undefined) {\n      return this.transition(() => {", "\n      });\n    }\n");
+    if (isStock212) {
+      expect(blocked).toContain("return this.recordUnstartedToolBatch(batch, (toolCall) => blockedToolOutcome(toolCall, blocked.cause, blocked.result));");
+      expect(loop).toContain("return this.recordUnstartedToolBatch(batch, (toolCall) => abortedToolOutcome(toolCall, reason));");
+      const unstarted = sliceBetween(loop, "  private recordUnstartedToolBatch(", "\n  }\n");
+      expect(unstarted).not.toContain("executor");
+      orderedIndexes(unstarted, [
+        "return this.transition(() => {", "const outcome = makeOutcome(toolCall);", "type: 'tool.ended'", "toolCallId: toolCall.id", "return result;",
+      ], "record unstarted calls without running tools");
+    } else {
+      expect(blocked).toContain("const outcome = blockedToolOutcome(toolCall, blocked.cause, blocked.result);");
+      expect(blocked).toContain("\n        return result;\n");
+    }
     expect(blocked).not.toContain("executor");
     orderedIndexes(method.slice(method.indexOf(blocked) + blocked.length), [
       "\n    if (batch.aborted !== undefined) return this.abortedBatchResult(batch, batch.aborted.reason);\n",
       "const handler = this.executor.execute(call.toolCall, context);",
     ], "an aborted batch returns before execution");
     const backend = read(`${CORE_RUNTIME}/store/backend/node.ts`);
+    if (isStock212) expect(backend).toContain("revision: `${file.dev}:${file.ino}:${file.size}:${file.mtimeNs}`");
     expect(backend).toContain("  pathFor(scope: string, key: string): string {\n    return join(this.baseDir, scope, key);\n  }");
     const readMethod = sliceBetween(backend, "  async read(scope: string, key: string): Promise<Uint8Array | undefined> {", "\n  async *readStream(");
     expect(readMethod).toContain("    const filePath = this.pathFor(scope, key);\n");
@@ -1298,9 +1411,13 @@ suite("native-v2 tag scan (>= 2.8.0 floor): the no-plan construction holds at th
     expect(read(`${CORE}/app/bootstrap/bootstrapService.ts`)).toContain(
       "this.sessionsDir = join(options.homeDir, 'sessions');",
     );
-    expect(read(lifecyclePath(upstreamVersion()))).toContain(
-      "return `session_${randomUUID()}`;",
-    );
+    const lifecycle = read(lifecyclePath(upstreamVersion()));
+    if (isStock212) {
+      expect(lifecycle).toContain("const sessionId = opts.sessionId ?? createSessionId();");
+      expect(read(`${CORE}/project/sessionLifecycle/sessionLifecycle.ts`)).toContain("export function createSessionId(): string {\n  return `session_${randomUUID()}`;");
+    } else {
+      expect(lifecycle).toContain("return `session_${randomUUID()}`;");
+    }
     const wireScan = read(`${CORE}/${isStock210 ? "features" : "app"}/sessionExport/wire-scan.ts`);
     expect(wireScan).toContain("const WIRE_FILENAME = 'wire.jsonl';");
     expect(wireScan).toContain("const agentsDir = join(sessionDir, 'agents');");
@@ -1640,16 +1757,68 @@ boundedSwarmSuite("exact bounded-swarm source premises (>= 2.8.0)", () => {
     expect(section(config, "export const taskEnvBindings:", "export const stripTaskEnv")).not.toContain("bashAutoBackgroundOnTimeout");
   });
 
+  if (isStock212) test("Bash keep-alive controls both command abandonment and leftover cleanup at exit", () => {
+    const config = read(`${taskDir}/configSection.ts`);
+    expect(config).toContain("return { ...legacy, ...current };");
+    orderedIndexes(config, [
+      "KEEP_ALIVE_ON_EXIT_ENV = 'KIMI_CODE_BACKGROUND_KEEP_ALIVE_ON_EXIT';",
+      "keepAliveOnExit: { env: KEEP_ALIVE_ON_EXIT_ENV, parse: parseBooleanEnv },",
+      "registerConfigSection(TASK_SECTION, AgentTaskConfigSchema, {", "env: taskEnvBindings,",
+      "registerConfigSection(LEGACY_BACKGROUND_SECTION, AgentTaskConfigSchema, {", "env: taskEnvBindings,",
+    ], "both current and legacy task sections honor the environment");
+    const service = read(`${CORE}/app/config/configService.ts`);
+    expect(service).toContain("this.applySectionEnvBindings(effective, false);");
+    expect(service).toContain("return this.registry.merge<T>(domain, base as T, managed[domain]) as T;");
+    orderedIndexes(read(`${CORE}/agent/tools/os/bash/bashTool.ts`), [
+      "detached && proc.outputFile !== undefined && resolveAgentTaskConfig(this.config)?.keepAliveOnExit === true;",
+      "(reason === CLOSED || reason instanceof SessionClosedError) && keepsRunning();",
+      "endLeftovers: resolveAgentTaskConfig(this.config)?.keepAliveOnExit !== true,", "keepOnExit: keepsRunning,",
+      "if (proc.exitCode === null && leavesRunning(reason)) {", "proc.unref?.();", "abandon();", "return;",
+      "trackCommandStop(ended);", "void proc.kill('SIGTERM')", "void forceStop().finally(",
+    ], "detached command exit disposition");
+    orderedIndexes(read(`${CORE}/environment/environmentRegistry.ts`), [
+      "options?.endLeftovers === true ? resource.signalLeftovers?.bind(resource) : undefined;",
+      "if (signalLeftovers !== undefined) this.adoptLeftovers(", "leftovers.signal('SIGTERM');",
+      "leftovers.signal('SIGKILL');", "await Promise.all([...this.leftovers].map((leftovers) => this.endLeftovers(leftovers)));",
+    ], "leftover group disposal");
+    expect(read(`${CORE}/os/backends/node-local/hostProcessService.ts`)).toContain("return signalLeftoverGroup(this.pid, signal);");
+    expect(read(`${CORE}/agent/tools/os/bash/commandStops.ts`)).toContain("while (pendingCommandStops.size > 0) {\n    await Promise.all(pendingCommandStops);");
+    expect(read(`${CORE}/app/composition/shutdown.ts`)).toContain("await drainCommandStops();");
+  });
+
+  if (isStock212) test("warmup and rate-limit launches respect concurrency; the last rate-limited member fails rather than requeuing", () => {
+    orderedIndexes(read(`${CORE}/features/swarm/session/agentRunBatch.ts`), [
+      "private scheduleNormalLaunch(): void {", "!this.isAtConcurrencyLimit() &&",
+      "(this.normalLaunchCount === 0 || (this.warmupGateOpen && this.normalLaunchCount === 1))",
+      "this.startAttempt(this.pending.shift()!);", "if (!this.warmupGateOpen) {", "this.openWarmupGate();",
+      "}, WARMUP_SIGNAL_TIMEOUT_MS);", "this.pending.length === 0 || this.isAtConcurrencyLimit()) return;",
+      "this.startAttempt(this.pending.shift()!);", "private scheduleRateLimitLaunch(): void {",
+      "if (this.isAtConcurrencyLimit() || this.active.size >= this.rateLimitCapacity) {", "this.startAttempt(state!);",
+      "void handle.firstToken.then(() => this.openWarmupGate());", "if (!this.releaseAttempt(attempt)) return;",
+      "} else if (this.isOnlyUnfinishedTask(attempt.state)) {", "status: 'failed',", "this.requeueRateLimited(attempt, outcome.agentId);",
+      "return this.results.every((result, index) => index === state.index || result !== undefined);",
+    ], "swarm scheduler");
+  });
+
   if (isStock211) test("a timed-out Bash is promoted whatever the tool policy says, and the member's slot waits for it", () => {
     const bash = read(`${CORE}/agent/tools/os/bash/bashTool.ts`);
     // No tool-policy read is left in the tool: disabling TaskStop no longer stops promotion.
     expect(bash).not.toMatch(/allowBackground|IAgentToolPolicyService|toolPolicy/);
-    expect(section(bash, "private autoBackgroundOnTimeout(): boolean {", "private detachTimeoutMs(): number {"))
-      .toContain("bashAutoBackgroundOnTimeout ?? true");
-    orderedIndexes(bash, [
-      "if (this.autoBackgroundOnTimeout() && !detached) {", "ctx.detach(started.output,", "armTimeout(this.detachTimeoutMs());",
-      "timedOut = true;\n        stopReason = 'Timed out';\n        void proc.kill('SIGTERM')",
-    ], "promotion precedes the kill branch");
+    if (isStock212) {
+      expect(bash).not.toContain("autoBackgroundOnTimeout");
+      orderedIndexes(bash, [
+        "const armTimeout =", "timeoutHandle = setTimeout(() => {", "if (!detached) {", "markDetached();",
+        "ctx.detach(started.output,", "armTimeout(this.detachTimeoutMs());", "return;", "timedOut = true;",
+        "stopReason = 'Timed out';", "trackCommandStop(ended);", "void proc.kill('SIGTERM')",
+      ], "2.12 unconditionally promotes foreground commands before stopping detached ones");
+    } else {
+      expect(section(bash, "private autoBackgroundOnTimeout(): boolean {", "private detachTimeoutMs(): number {"))
+        .toContain("bashAutoBackgroundOnTimeout ?? true");
+      orderedIndexes(bash, [
+        "if (this.autoBackgroundOnTimeout() && !detached) {", "ctx.detach(started.output,", "armTimeout(this.detachTimeoutMs());",
+        "timedOut = true;\n        stopReason = 'Timed out';\n        void proc.kill('SIGTERM')",
+      ], "promotion precedes the kill branch");
+    }
     const validate = section(bash, "private validateRunRequest(", "private backgroundStartedResult(");
     expect(validate).toContain("if (args.run_in_background !== true) return undefined;");
     expect(validate).toContain("return failedToolReturn('description is required when run_in_background is true.');");
@@ -1877,7 +2046,7 @@ function sliceBetween(source: string, start: string, end: string): string {
 
 // SHA-256 of each audited `taskWaitTool.ts` for certified rows (>= 2.8.0 floor).
 const WAIT_FOR_TOOL_SOURCES: Readonly<Record<string, readonly string[]>> = {
-  "c7e1fb050b9a399a4e621b830538e668c818e727ae4293a0856b107e446aca1e": ["2.11.0", "2.11.1"],
+  "c7e1fb050b9a399a4e621b830538e668c818e727ae4293a0856b107e446aca1e": ["2.11.0", "2.11.1", "2.12.0"],
   "135a515a2ca081083cf070478d401e16f8e92c6a6c66d6564a7ca95d1a3634f8": ["2.10.1", "2.10.2"],
   "fe8f52c55eb080e9e9b4cef218c527c4199da58d099148b9daba1832db0e3cca": ["2.9.0", "2.9.1", "2.10.0"],
   "2b6c62a2fc611c6bf27f998d76d3de98f072dde83e91e1fb4ea09fd9aa42dc35": ["2.8.0", "2.8.1"],
@@ -1885,12 +2054,12 @@ const WAIT_FOR_TOOL_SOURCES: Readonly<Record<string, readonly string[]>> = {
 
 // SHA-256 of each audited `taskStopTool.ts` and `task-stop.ts` for certified rows (>= 2.8.0 floor).
 const TASK_STOP_TOOL_SOURCES: Readonly<Record<string, readonly string[]>> = {
-  "42e8d629a71a81139c6d6f447e16554ea549e14c6a452456c8aed4a36b3fd38a": ["2.11.0", "2.11.1"],
+  "42e8d629a71a81139c6d6f447e16554ea549e14c6a452456c8aed4a36b3fd38a": ["2.11.0", "2.11.1", "2.12.0"],
   "6dee37c59c38c84554cbc673907402ca32fefe21b6ea477e7d7a09c5fff921b4": ["2.10.1", "2.10.2"],
   "2b0ea33daa6c7ebb28ecf756332ab2852351a69a7f9d862c37bd571e5f56b039": ["2.8.0", "2.8.1", "2.9.0", "2.9.1", "2.10.0"],
 };
 const TASK_STOP_SCHEMA_SOURCES: Readonly<Record<string, readonly string[]>> = {
-  "621f5f83db86d1b0d5e564fae25bd3f8cd1941cc4dc46f8d221938d4dd4b4f0f": ["2.11.0", "2.11.1"],
+  "621f5f83db86d1b0d5e564fae25bd3f8cd1941cc4dc46f8d221938d4dd4b4f0f": ["2.11.0", "2.11.1", "2.12.0"],
   "55eaf18ab5a01c08dff1a1bb0bdb1890471601939e40adb0f4e4935e0979d672": ["2.8.0", "2.8.1", "2.9.0", "2.9.1", "2.10.0", "2.10.1", "2.10.2"],
 };
 
@@ -1922,7 +2091,12 @@ releaseRowSuite("per-release premises of the scope, flag and print relaxations (
         "if (configValue !== undefined) return this.state(def, configValue, 'config', configValue);",
         "if (parseBooleanEnv(this.bootstrap.getEnv(MASTER_ENV)) === true) {",
       ], `${v} flagService.explain`);
-      expect(service).toContain(stock29Layout(v) ? "return this.evaluate(def, def.stages[this.surface] ?? 'experimental').enabled;" : "return this.explain(id)?.enabled ?? false;");
+      if (versionAtLeast(v, 2, 12)) {
+        expect(service).toContain("return this.evaluate(def, this.resolveEffectiveStage(def)).enabled;");
+        expect(service).toContain("const surfaceStage = def.stages[this.surface];");
+      } else {
+        expect(service).toContain(stock29Layout(v) ? "return this.evaluate(def, def.stages[this.surface] ?? 'experimental').enabled;" : "return this.explain(id)?.enabled ?? false;");
+      }
 
       const env = gitShow(v, `${CORE}/_base/utils/env.ts`);
       const falseSet = /const FALSE_BOOLEAN_ENV_VALUES = new Set\(\[([^\]]*)\]\);/.exec(env)?.[1];

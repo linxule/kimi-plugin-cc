@@ -23,10 +23,10 @@ export interface ClaudeSurfaceHash {
 }
 
 export const CLAUDE_SURFACE_HASHES: readonly ClaudeSurfaceHash[] = [
-  { path: ".claude-plugin/plugin.json", sha256: "b5c80a720b3c3719a613b6fef37dfa19146b31b4e679637612a284d8b4773bef" },
-  { path: ".claude-plugin/marketplace.json", sha256: "04d39ccae787a18d8892475f30d6dbf1669e42090f8956f38e64d48ff56ed351" },
+  { path: ".claude-plugin/plugin.json", sha256: "7fc748c7ba3aa9476c28e87e300d9daa75b855aec2ad80aad354bd2b0c389aae" },
+  { path: ".claude-plugin/marketplace.json", sha256: "2a336cb01cb62e198ca75504e4d61b235a25fd8500834342369c1de557b06fce" },
   { path: ".mcp.json", sha256: "a48d8f07eed5d99bafba5b11a0fdb681ab4960b59c53ea68c7c04e350f618ded" },
-  { path: "plugin.json", sha256: "46f2c1b91fd456ac4420aac5cea0379fab88d7d6525b6e5f63d398360af103c8" },
+  { path: "plugin.json", sha256: "95eb35c923b86255d517564eaecf602ab6d59648027fca6529000011704147fc" },
   { path: "mcp_config.json", sha256: "0be7f9fbb8a75863bf96738b99e624fba80f2e160ebae66281d15610c83ab215" },
   { path: "assets/logo.svg", sha256: "2216c896ac716fd40adfe1eacd353e8af9e5824012e903ce52a3bd06f114f8fb" },
   { path: "skills/kimi/SKILL.md", sha256: "ff7e0263d608eeb3c859a918b2b87f3296de5735ce68c680cb75f6a4ee905966" },
@@ -147,7 +147,7 @@ export const DSH_BUNDLE_PATCH = [
   "",
 ].join("\n");
 
-export const DSH_PUBLISH_TIMESTAMP = 1798546632;
+export const DSH_PUBLISH_TIMESTAMP = 1798718793;
 
 export const DSH_DISCOVERY_INDEX = {
   format: 1,

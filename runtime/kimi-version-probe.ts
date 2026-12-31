@@ -3,6 +3,7 @@
 
 import { spawn } from "node:child_process";
 
+import { kimiChildEnvironment } from "./kimi-home.js";
 import { KIMI_V2_RELEASES, resolveKimiRelease } from "./kimi-releases.js";
 
 const KIMI_VERSION_PROBE_TIMEOUT_MS = 5_000;
@@ -51,7 +52,7 @@ export async function probeKimiVersion(options: {
     try {
       child = spawn(bin, args, {
         cwd: options.cwd,
-        env: options.env,
+        env: kimiChildEnvironment(options.env, options.cwd),
         stdio: ["ignore", "pipe", "pipe"],
       });
     } catch (err) {

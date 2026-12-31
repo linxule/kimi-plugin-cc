@@ -59,6 +59,7 @@ export const KIMI_V2_RELEASES = Object.freeze([
     { version: "2.10.2", commit: "817e5b32", scope: "all", capabilities: STOCK_2100 },
     { version: "2.11.0", commit: "5ee2c92e", scope: "all", capabilities: STOCK_2110 },
     { version: "2.11.1", commit: "bb7aaadb", scope: "all", capabilities: STOCK_2110 },
+    { version: "2.12.0", commit: "e5169a94", scope: "all", capabilities: STOCK_2110 },
 ]);
 /**
  * Mechanics an uncertified release borrows from its row: the stricter local-context checks and fresh-print

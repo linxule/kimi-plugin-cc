@@ -47,7 +47,7 @@ const PURSUE_AGENT_PROFILE = "<goal-mode>";
 export type GoalExitStatus = "complete" | "blocked" | "paused" | "unknown";
 
 /**
- * Goal-terminal exits (3 = blocked, 6 = paused) are NOT failures, so
+ * Goal print exits (3 = blocked, 6 = paused or still active at the wait ceiling) are NOT failures, so
  * `assertCliResultSuccess` never runs for them — which means a native-v2 plan
  * whose child exited 3/6 emitting nothing would otherwise resolve with an
  * empty artifact and unproven provenance (cli-client enforces marker-first on
@@ -79,8 +79,9 @@ export function assertGoalRunProvenance(
 }
 
 /**
- * Map a headless goal-mode exit code to a terminal status. complete=0 is
- * success; blocked=3 and paused=6 are terminal non-failures; anything else is
+ * Map a print exit to a fallback status. The goal summary takes precedence:
+ * exit 6 also covers an active goal at the print wait ceiling from 2.12.
+ * Exits 0, 3 and 6 are settled print runs; anything else is
  * a genuine process failure. Source:
  * apps/kimi-code/src/cli/goal-prompt.ts::GOAL_EXIT_CODES.
  */
@@ -317,7 +318,7 @@ async function executePursueJob(
     }
 
     const goalStatus = classifyGoalExit(result.exitCode);
-    // 0/3/6 are terminal goal states (complete/blocked/paused) — NOT failures.
+    // 0/3/6 end the print run. Exit 6 may also mean an active goal at the print ceiling.
     // Any other exit code is a real process failure; assertCliResultSuccess
     // raises the canonical aborted / CLI_NONZERO_EXIT error for it.
     if (goalStatus === "unknown") {
@@ -332,7 +333,14 @@ async function executePursueJob(
     ) {
       store.updateRunningJob(job.job_id, { kimi_session_id_source: "announced", kimi_session_id: result.sessionId });
     }
-    await syncKimiSessionTitle({ ...preview, sessionId: result.sessionId ?? job.kimi_session_id });
+    const sessionId = result.sessionId ?? job.kimi_session_id;
+    if (sessionId) {
+      await syncKimiSessionTitle({ ...preview, sessionId });
+    } else {
+      // A paused goal can exit 6 without a resume hint. Only repair a
+      // uniquely matched preview; never infer a resumable session from it.
+      await restoreSessionPreview(preview, { submitted: prompt.replace(/^\/goal -- /, ""), store, job, settled, failure: undefined });
+    }
     warnIfSessionIdMissing(result, "pursue", job.job_id, context.stderr);
 
     const header = renderGoalHeader(result.goalSummary, goalStatus);

@@ -1,6 +1,7 @@
 // Probe the installed kimi-code CLI version and check it against the
 // >= 2.8.0 rolling compatibility window.
 import { spawn } from "node:child_process";
+import { kimiChildEnvironment } from "./kimi-home.js";
 import { KIMI_V2_RELEASES, resolveKimiRelease } from "./kimi-releases.js";
 const KIMI_VERSION_PROBE_TIMEOUT_MS = 5_000;
 export const KIMI_MINIMUM_CERTIFIED_VERSION = KIMI_V2_RELEASES[0].version;
@@ -24,7 +25,7 @@ export async function probeKimiVersion(options) {
         try {
             child = spawn(bin, args, {
                 cwd: options.cwd,
-                env: options.env,
+                env: kimiChildEnvironment(options.env, options.cwd),
                 stdio: ["ignore", "pipe", "pipe"],
             });
         }

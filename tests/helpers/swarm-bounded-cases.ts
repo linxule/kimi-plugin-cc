@@ -555,6 +555,7 @@ export async function runPromotedTimeoutCase(): Promise<void> {
     return { time: Date.now(), events, processes: await Promise.all(pids.map(async pid => ({ pid, probe: await probeProcessIdentity(pid) }))) };
   };
   const result = await runLane({ name, cap: 2, tasks: 2, retry: false, write: true, budgetSeconds: 45,
+    env: { KIMI_CODE_BACKGROUND_KEEP_ALIVE_ON_EXIT: '1', KIMI_CODE_BACKGROUND_PRINT_BACKGROUND_MODE: 'exit' },
     beforeRun: async ctx => {
       rootPath = ctx.root;
       for (const control of controls) {
@@ -662,10 +663,13 @@ export async function runPromotedTimeoutCase(): Promise<void> {
 
 export async function runRecoveryCase(mode:string):Promise<void> {
  const contextError={error:{code:'context_length_exceeded',type:'invalid_request_error',message:'Context length exceeded. See https://example.invalid/docs/rate-limits for limits.'}};
- const result=await runLane({name:mode,cap:4,tasks:4,retry:false,holdMs:193000,budgetSeconds:250,
+ // Fail the last arrival while the other three are in flight. Kimi 2.12
+ // warms up the leader for up to 10 s before staggering the other launches.
+ const holdMs = 205_000;
+ const result=await runLane({name:mode,cap:4,tasks:4,retry:false,holdMs,budgetSeconds:250,
   env:{KIMI_CODE_SWARM_TIMEOUT_MS:'3000'},handler:async info=>{
    if(textContent(info.last?.content).includes('Create a handoff summary'))return {rawEvents:[contextError]};
-   if(info.worker!=='worker-1'||info.last?.role==='tool')return undefined;
+   if(info.worker!=='worker-4'||info.last?.role==='tool')return undefined;
    if(mode==='recovery-429')return info.workerAttempt===1?{status:429,headers:{'retry-after':'1'},text:JSON.stringify({error:{type:'rate_limit_error',message:'scripted rate limit'}})}:undefined;
    const evidence=await journalEvidence(path.join(info.root,'home'));
    if(evidence.workers.some(w=>w.turnEnds.some((e:any)=>e.reason==='failed')))return undefined;
@@ -685,7 +689,7 @@ export async function runRecoveryCase(mode:string):Promise<void> {
  assert.equal(attempts[2]!.turnId,attempts[3]!.turnId);
  assert.equal(attempts[3]!.reason,'completed');
  assert(attempts[2]!.time-failure.time>=180_000,'retry must follow the capacity recovery interval');
- assert(result.elapsedMs>193000);assert.equal(pairedCalls(result.rawJournals.filter(j=>j.agent!=='main'),'Write').length,4);
+ assert(result.elapsedMs>holdMs);assert.equal(pairedCalls(result.rawJournals.filter(j=>j.agent!=='main'),'Write').length,4);
  await writeFile(path.join(BASE,mode,'verified.json'),JSON.stringify({case:mode,cap:4,children:4,peak:result.evidence.peakActiveTurns,elapsedMs:result.elapsedMs,status:'passed'},null,2));
 }
 

@@ -21,7 +21,7 @@ import {
 import { HOOK_TEST_DELAY_ENV } from "./hooks/hook-timing.js";
 import { assertPrefixArgsSafe } from "./kimi-command.js";
 import { backslashWorkspacePath } from "./rescue-approval.js";
-import { resolveKimiHome } from "./kimi-home.js";
+import { kimiChildEnvironment, resolveKimiHome } from "./kimi-home.js";
 import { kimiReleaseHas } from "./kimi-releases.js";
 import { assertNativeV2Preflight } from "./native-v2-preflight.js";
 import { parseVersionLine } from "./kimi-version-probe.js";
@@ -1349,26 +1349,13 @@ export type CliClientEnvironmentOptions = Pick<
   "cwd" | "env" | "executionPlan" | "thinkingEffort" | "commandLabel" | "swarmMaxConcurrency" | "trustedWorkspaceRoot" | "readScope"
 >;
 
-/**
- * Windows environment names are case-insensitive, so `kimi_code_experimental_flag`
- * reaches a child exactly like the upper-case name. Re-key every KIMI_* name to
- * upper case, so the exact-name deletes and overrides below decide it. Where
- * both spellings exist the upper-case one wins, as it does in Windows itself.
- */
-export function copyChildEnvironment(source: Readonly<NodeJS.ProcessEnv>, platform: NodeJS.Platform = process.platform): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...source };
-  if (platform !== "win32") return env;
-  for (const key of Object.keys(env)) {
-    const upper = key.toUpperCase();
-    if (upper === key || !upper.startsWith("KIMI_")) continue;
-    if (env[upper] === undefined) env[upper] = env[key];
-    delete env[key];
-  }
-  return env;
-}
+export { copyChildEnvironment } from "./kimi-home.js";
 
 export function buildKimiCliEnvironment(opts: CliClientEnvironmentOptions): NodeJS.ProcessEnv {
-  const env = copyChildEnvironment(opts.env);
+  const env = kimiChildEnvironment(opts.env, opts.cwd);
+  // A managed print run must not opt in to Kimi releasing detached Bash
+  // tasks when its session closes. Both [task] and [background] bind this.
+  env.KIMI_CODE_BACKGROUND_KEEP_ALIVE_ON_EXIT = "0";
   // A previous host/job cannot opt another operation into a swarm policy or
   // choose its bound. Only this immutable execution plan grants the policy.
   delete env[SWARM_POLICY_ENV];

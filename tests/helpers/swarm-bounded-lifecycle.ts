@@ -79,7 +79,8 @@ export async function runLifecycleCase(mode: LifecycleMode): Promise<void> {
   const write = mode.endsWith("-write") || toolTail;
   const timeout = mode.includes("timeout-");
   const cap = single ? 1 : 2;
-  const budgetSeconds = timeout ? 14 : 45;
+  // Allow the 2.12 leader warmup (10 s) before the held retry.
+  const budgetSeconds = timeout ? (single ? 14 : 24) : 45;
   let rootCalls = 0;
   let signalSent = false;
   let signalTimer: ReturnType<typeof setTimeout> | undefined;
@@ -233,6 +234,15 @@ export async function runLifecycleCase(mode: LifecycleMode): Promise<void> {
           return { text: `${info.worker} unexpected late completion`, delayMs: 40000 };
         }
         if (info.worker === "worker-1" || info.worker === "worker-2") {
+          readyWorkers.add(info.worker);
+          if (info.workerAttempt === 1) {
+            // An error before a sibling starts only exercises a solo retry.
+            const deadline = Date.now() + 15_000;
+            while (readyWorkers.size < 2 && Date.now() < deadline) {
+              await new Promise((resolve) => setTimeout(resolve, 50));
+            }
+            assert.equal(readyWorkers.size, 2, "both first-wave requests must be in flight");
+          }
           if (toolTail && info.worker === "worker-2") return { text: "Companion completed", delayMs: 1500 };
           if (info.workerAttempt === 1) {
             return { status: 429, headers: { "retry-after": "1" }, text: JSON.stringify({ error: { type: "rate_limit_error", message: "scripted lifecycle retry" } }), delayMs: 100 };
@@ -302,6 +312,15 @@ export async function runLifecycleCase(mode: LifecycleMode): Promise<void> {
       for (const sentinel of single ? ["SINGLE_LIFECYCLE_WRITE"] : ["CANCEL_CONTROL_worker-1", "CANCEL_CONTROL_worker-2"]) {
         assert(patch.includes(sentinel), `partial patch retains ${sentinel}`);
       }
+    }
+    if (mode === "timeout-http") {
+      const retry = observations.find((event) => event.event === "request" && event.worker && event.workerAttempt === 2);
+      assert(retry, "a real retry must reach the provider");
+      const events = (await readFile(path.join(laneContext.root, "requests.jsonl"), "utf8"))
+        .trim().split("\n").map((line) => JSON.parse(line));
+      const closed = events.find((event) => event.event === "response-close" && event.index === retry.index);
+      assert(closed && closed.time - Number(retry.time) > 3000, "the retry must outlive the short native timeout");
+      assert(!events.some((event) => event.event === "response" && event.index === retry.index));
     }
     if (toolTail) {
       assert.equal(output.attempts["worker-1"], 2, "a real retry must reach the teardown test");

@@ -401,6 +401,7 @@ describe("verifyHookInstalled", () => {
       { event: "PermissionRequest", version: "2.10.2", installed: true },
       { event: "PermissionRequest", version: "2.11.0", installed: true },
       { event: "PermissionRequest", version: "2.11.1", installed: true },
+      { event: "PermissionRequest", version: "2.12.0", installed: true },
       { event: "PermissionRequest", version: "2.9.2", installed: false },
       { event: "Interrupt", version: "0.14.0", installed: false },
       { event: "Interrupt", version: "2.8.0", installed: true },

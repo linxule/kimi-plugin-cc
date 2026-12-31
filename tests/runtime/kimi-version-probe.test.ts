@@ -118,6 +118,18 @@ describe("formatVersionOutOfRangeWarning", () => {
 });
 
 describe("probeKimiVersion", () => {
+  test("the version launcher also ignores workspace-relative compile cache overrides", async () => {
+    const env = { ...process.env, KIMI_CODE_HOME: "probe-home", KIMI_CODE_CACHE_DIR: "checkout" };
+    const expected = path.resolve("probe-home", "cache", "plugin-cli");
+    const result = await probeKimiVersion({
+      kimiBin: process.execPath,
+      prefixArgs: ["-e", `if (process.env.KIMI_CODE_CACHE_DIR !== ${JSON.stringify(expected)}) process.exit(1); console.log("2.12.0")`, "--"],
+      env,
+    });
+    expect(result.kind).toBe("ok");
+    expect(env.KIMI_CODE_CACHE_DIR).toBe("checkout");
+  });
+
   test("captures and parses a version emitted by a real subprocess", async () => {
     const result = await probeKimiVersion({
       kimiBin: "bun",

@@ -366,7 +366,7 @@ describe("runCliPrompt", () => {
       await writeFile(path.join(agentDir, "wire.jsonl"), `${JSON.stringify({ type: "environment.set_binding", environmentId: "local", cwd: root })}\n`);
       await writeFile(path.join(agentDir, "..", "..", "state.json"), JSON.stringify({ id: sessionId, cwd: root, environmentCwd: root }));
       options.resumeSessionId = sessionId;
-      for (const candidate of ["2.8.0", "2.8.1", "2.9.0", "2.9.1", "2.10.0", "2.10.1", "2.10.2", "2.11.0", "2.11.1"]) {
+      for (const candidate of ["2.8.0", "2.8.1", "2.9.0", "2.9.1", "2.10.0", "2.10.1", "2.10.2", "2.11.0", "2.11.1", "2.12.0"]) {
         options.env.KIMI_PLUGIN_CC_SMOKE_V2_CANDIDATE = candidate;
         await runCliPrompt(options);
         expect(capturedArgs).toEqual([
@@ -1376,6 +1376,17 @@ describe("native-v2 provenance", () => {
     expect(() => assertNoUnsafeExperimentalSelector(copyChildEnvironment({ Kimi_Code_Experimental_Flag: "1" }, "win32")))
       .toThrow(expect.objectContaining({ code: "CLI_V2_HOOK_ORDER_UNSAFE" }));
     expect(() => assertNoUnsafeExperimentalSelector({ Kimi_Code_Experimental_Flag: "1" })).not.toThrow();
+  });
+
+  test("managed launches keep the compile cache under Kimi home and disable detached task retention", () => {
+    const cwd = process.cwd();
+    const options = v2Options(cwd, { cwd, records: [V2_MARKER] });
+    const env = { ...options.env, KIMI_CODE_CACHE_DIR: "checkout", KIMI_CODE_BACKGROUND_KEEP_ALIVE_ON_EXIT: "1" };
+    const child = buildKimiCliEnvironment({ ...options, env });
+    expect(child.KIMI_CODE_CACHE_DIR).toBe(path.join(cwd, "kimi-home", "cache", "plugin-cli"));
+    expect(child.KIMI_CODE_BACKGROUND_KEEP_ALIVE_ON_EXIT).toBe("0");
+    expect(env.KIMI_CODE_CACHE_DIR).toBe("checkout");
+    expect(env.KIMI_CODE_BACKGROUND_KEEP_ALIVE_ON_EXIT).toBe("1");
   });
 
   test("G3b: every native-v2 child runs without the master experimental flag, certified or not", async () => {
@@ -2490,7 +2501,7 @@ describe("runCliPromptWithBudget", () => {
   });
 });
 
-test.each(["2.10.0", "2.10.1", "2.10.2", "2.11.0", "2.11.1"])("managed %s children ignore ambient config watching without changing the host", (kimiVersion) => {
+test.each(["2.10.0", "2.10.1", "2.10.2", "2.11.0", "2.11.1", "2.12.0"])("managed %s children ignore ambient config watching without changing the host", (kimiVersion) => {
   const env = { KIMI_CODE_WATCH: "1" };
   const child = buildKimiCliEnvironment({
     cwd: process.cwd(), env,
